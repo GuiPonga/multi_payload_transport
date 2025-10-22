@@ -33,7 +33,7 @@ print("Viewer opened. Close the window to exit the simulation.")
 
 # Load URDF asset (adjust paths)
 asset_root = "./urdf/"  # Update this
-asset_file = "go2_payload1.urdf"
+asset_file = "go2_payload2.urdf"
 
 asset_options = gymapi.AssetOptions()
 asset_options.fix_base_link = True  # Anchor the robot
@@ -51,7 +51,7 @@ env = gym.create_env(sim, gymapi.Vec3(-2, -2, 0), gymapi.Vec3(2, 2, 2), 1)
 pose = gymapi.Transform()
 pose.p = gymapi.Vec3(0, 0, 2)  # Position
 pose.r = gymapi.Quat.from_euler_zyx(0, 0, 0)  # Initial orientation (adjust if needed)
-actor_handle = gym.create_actor(env, asset, pose, "robot", 0, 1)
+actor_handle = gym.create_actor(env, asset, pose, "robot", 0, 0)
 
 # Set up camera
 gym.viewer_camera_look_at(viewer, None, gymapi.Vec3(2, 2, 2), gymapi.Vec3(0, 0, 0.5))
