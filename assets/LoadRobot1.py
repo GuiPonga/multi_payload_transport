@@ -56,6 +56,12 @@ actor_handle = gym.create_actor(env, asset, pose, "robot", 0, 0)
 # Set up camera
 gym.viewer_camera_look_at(viewer, None, gymapi.Vec3(2, 2, 2), gymapi.Vec3(0, 0, 0.5))
 
+# Get DOF properties
+dof_count = gym.get_actor_dof_count(env, actor_handle)
+print(f"Total DOFs: {dof_count}")
+dof_names = gym.get_asset_dof_names(asset)
+print(dof_names)
+
 # Simulation loop
 while not gym.query_viewer_has_closed(viewer):
     gym.simulate(sim)

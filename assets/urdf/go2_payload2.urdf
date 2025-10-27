@@ -4,7 +4,7 @@ Stephen Brawner (brawner@gmail.com)
      Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
      For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
 <robot
-  name="go2_payload1">
+  name="go2_payload2">
 
   <!-- Box representing the Payload -->
   <!--If you change the height (z size) of payload, you also need to change payload_joint1_ball's z origin to height/2-->
@@ -31,6 +31,96 @@ Stephen Brawner (brawner@gmail.com)
     </inertial>
   </link>
 
+  <!--Joint visualization as spherical link mark-->
+  <link name="robot_connector_pivot_x">
+    <visual>
+      <geometry>
+        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
+      </geometry>
+      <material name="blue">
+        <color rgba="0 0 1 1"/>
+      </material>
+    </visual>
+    <!-- Minimal inertial to avoid affecting dynamics -->
+    <inertial>
+      <mass value="0.001"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+    <!-- Optional: Omit collision to avoid interference -->
+    <collision>
+      <geometry>
+        <sphere radius="0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="payload_joint_x" type="revolute">
+    <parent link="payload_box"/>
+    <child link="robot_connector_pivot_x"/>
+    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
+    <!--Adjust x to adjust the position of the robot on the payload (connector)-->
+    <origin xyz ="0.8 0 -0.02" rpy = "0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
+    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>
+  </joint>
+
+<link name="robot_connector_pivot_y">
+    <visual>
+      <geometry>
+        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
+      </geometry>
+      <material name="blue">
+        <color rgba="0 0 1 1"/>
+      </material>
+    </visual>
+    <!-- Minimal inertial to avoid affecting dynamics -->
+    <inertial>
+      <mass value="0.001"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+  </link>
+
+    <!-- joint name="payload_joint" type="spherical" -->
+  <joint name="payload_joint_y" type="revolute">
+    <parent link="robot_connector_pivot_x"/>
+    <child link="robot_connector_pivot_y"/>
+    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
+    <origin xyz ="0 0 0" rpy = "0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
+    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>
+  </joint>
+
+
+  <link name="robot_connector_pivot_z">
+    <visual>
+      <geometry>
+        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
+      </geometry>
+      <material name="blue">
+        <color rgba="0 0 1 1"/>
+      </material>
+    </visual>
+    <!-- Minimal inertial to avoid affecting dynamics -->
+    <inertial>
+      <mass value="0.001"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+  </link>
+
+    <!-- joint name="payload_joint" type="spherical" -->
+  <joint name="payload_joint_z" type="revolute">
+    <parent link="robot_connector_pivot_y"/>
+    <child link="robot_connector_pivot_z"/>
+    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
+    <origin xyz ="0 0 0" rpy = "0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
+    <limit effort="1000" velocity="10" lower="-1.05" upper="1.05"/>
+  </joint>
+
+
   <!-- First Robot -->
   <!--Go2 Robot-->
   <link name="base"> 
@@ -55,6 +145,14 @@ Stephen Brawner (brawner@gmail.com)
       </geometry>
     </collision>
   </link>
+
+  <joint name="robot_joint_fixed" type="fixed">
+    <parent link="robot_connector_pivot_z"/>
+    <child link="base"/>
+    <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->
+    <origin xyz="0 0 -0.097" rpy="0 0 0"/>
+  </joint>
+
 
   <link
     name="Head_upper">
@@ -1230,8 +1328,11 @@ Stephen Brawner (brawner@gmail.com)
   </joint>
 
 
+
+  <!--Second Robot-->
+
   <!--Joint visualization as spherical link mark-->
-  <link name="robot1_connector_pivot">
+  <link name="robot_connector_pivot_x_r1">
     <visual>
       <geometry>
         <sphere radius="0.01"/> <!-- Small sphere for visibility -->
@@ -1253,30 +1354,72 @@ Stephen Brawner (brawner@gmail.com)
     </collision>
   </link>
 
-  <joint name="payload_joint1_ball" type="spherical">
+  <joint name="payload_joint_x_r1" type="revolute">
     <parent link="payload_box"/>
-    <child link="robot1_connector_pivot"/>
+    <child link="robot_connector_pivot_x_r1"/>
     <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
     <!--Adjust x to adjust the position of the robot on the payload (connector)-->
-    <origin xyz ="0.8 0 -0.02" rpy = "0 0 0"/>
+    <origin xyz ="-0.8 0 -0.02" rpy = "0 0 0"/>
+    <axis xyz="1 0 0"/>
     <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
-  
-    <!-- Limits: ±30° roll/pitch, ±60° yaw (realistic for robot attachment) -->
-    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>  <!-- Roll: ±30° -->
-    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>  <!-- Pitch: ±30° -->
-    <limit effort="1000" velocity="10" lower="-1.05" upper="1.05"/>  <!-- Yaw: ±60° -->
+    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>
   </joint>
 
-  <joint name="robot_joint1_fixed" type="fixed">
-    <parent link="robot1_connector_pivot"/>
-    <child link="base"/>
-    <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->
-    <origin xyz="0 0 -0.097" rpy="0 0 0"/>
+<link name="robot_connector_pivot_y_r1">
+    <visual>
+      <geometry>
+        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
+      </geometry>
+      <material name="blue">
+        <color rgba="0 0 1 1"/>
+      </material>
+    </visual>
+    <!-- Minimal inertial to avoid affecting dynamics -->
+    <inertial>
+      <mass value="0.001"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+  </link>
+
+    <!-- joint name="payload_joint" type="spherical" -->
+  <joint name="payload_joint_y_r1" type="revolute">
+    <parent link="robot_connector_pivot_x_r1"/>
+    <child link="robot_connector_pivot_y_r1"/>
+    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
+    <origin xyz ="0 0 0" rpy = "0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
+    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>
   </joint>
 
 
+  <link name="robot_connector_pivot_z_r1">
+    <visual>
+      <geometry>
+        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
+      </geometry>
+      <material name="blue">
+        <color rgba="0 0 1 1"/>
+      </material>
+    </visual>
+    <!-- Minimal inertial to avoid affecting dynamics -->
+    <inertial>
+      <mass value="0.001"/>
+      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
+    </inertial>
+  </link>
 
-  <!--Second Robot-->
+    <!-- joint name="payload_joint" type="spherical" -->
+  <joint name="payload_joint_z_r1" type="revolute">
+    <parent link="robot_connector_pivot_y_r1"/>
+    <child link="robot_connector_pivot_z_r1"/>
+    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
+    <origin xyz ="0 0 0" rpy = "0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
+    <limit effort="1000" velocity="10" lower="-1.05" upper="1.05"/>
+  </joint>
+
   <link name="base_r1">
     <inertial>
       <origin xyz="0.021112 0 -0.005366" rpy="0 0 0" />
@@ -1299,6 +1442,15 @@ Stephen Brawner (brawner@gmail.com)
       </geometry>
     </collision>
   </link>
+
+  <joint name="robot_joint_fixed_r1" type="fixed">
+    <parent link="robot_connector_pivot_z_r1"/>
+    <child link="base_r1"/>
+    <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->
+    <origin xyz="0 0 -0.097" rpy="0 0 0"/>
+  </joint>
+
+
   <link name="Head_upper_r1">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0" />
@@ -1937,47 +2089,4 @@ Stephen Brawner (brawner@gmail.com)
   </joint>
 
 
-  <!--Joint visualization as spherical link mark-->
-  <link name="robot2_connector_pivot">
-    <visual>
-      <geometry>
-        <sphere radius="0.01"/> <!-- Small sphere for visibility -->
-      </geometry>
-      <material name="blue">
-        <color rgba="0 0 1 1"/>
-      </material>
-    </visual>
-    <!-- Minimal inertial to avoid affecting dynamics -->
-    <inertial>
-      <mass value="0.001"/>
-      <inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/>
-    </inertial>
-    <!-- Optional: Omit collision to avoid interference -->
-    <collision>
-      <geometry>
-        <sphere radius="0.01"/>
-      </geometry>
-    </collision>
-  </link>
-
-  <joint name="payload_joint2_ball" type="spherical">
-    <parent link="payload_box"/>
-    <child link="robot2_connector_pivot"/>
-    <!-- z = - distance(joint_pivot, payload center point) = -Payload_height/2 -->
-    <!--Adjust x to adjust the position of the robot on the payload (connector)-->
-    <origin xyz ="-0.8 0 -0.02" rpy = "0 0 0"/>
-    <dynamics damping="0.5" friction="0.1"/>  <!-- Higher damping for stability -->
-  
-    <!-- Limits: ±30° roll/pitch, ±60° yaw (realistic for robot attachment) -->
-    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>  <!-- Roll: ±30° -->
-    <limit effort="1000" velocity="10" lower="-0.52" upper="0.52"/>  <!-- Pitch: ±30° -->
-    <limit effort="1000" velocity="10" lower="-1.05" upper="1.05"/>  <!-- Yaw: ±60° -->
-  </joint>
-
-  <joint name="robot_joint2_fixed" type="fixed">
-    <parent link="robot2_connector_pivot"/>
-    <child link="base_r1"/>
-    <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->
-    <origin xyz="0 0 -0.097" rpy="0 0 0"/>
-  </joint>
 </robot>
