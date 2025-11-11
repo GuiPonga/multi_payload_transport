@@ -44,6 +44,7 @@ class Go2Env(BaseEnv):
             headless (bool): Run without rendering if True
         """
         self.cfg = cfg
+        self.num_robots = cfg.multi_robots.num_robots
         self.sim_params = sim_params
         self.height_samples = None # store terrain height data
         self.debug_viz = False # A flag for enabling debug visualizations
@@ -140,7 +141,21 @@ class Go2Env(BaseEnv):
         # States of all rigid bodies (e.g., position, velocity of each leg segment).
         # Retrieves buffer for Rigid body states. The buffer has shape (num_rigid_bodies, 13). State for each rigid body contains position([0:3]), rotation([3:7]), linear velocity([7:10]), and angular velocity([10:13]).
         rigid_body_state_tensor = self.gym.acquire_rigid_body_state_tensor(self.sim)
+        """
+        num_rigid_bodies = rigid_body_state_tensor.shape[0]
 
+        num_rigid_per_robot = 32
+        indices = np.arange(num_rigid_bodies)
+
+        num_rigid_per_asset = num_rigid_per_robot * self.cfg.multi_robots.num_robots + 1
+        
+
+
+        #TODO change this to general case (right now only work on 2 robots)
+        robot_base_state = rigid_body_state_tensor[(indices % num_rigid_per_asset == 4) | (indices % num_rigid_per_asset == 36)]
+
+        print(robot_base_state.shape)
+        """
         
         # Updates the tensors with the latest simulation data. 
         # Isaac Gym requires explicit refreshing to ensure tensors reflect the current state after simulation steps.
@@ -172,6 +187,9 @@ class Go2Env(BaseEnv):
         
         # Reshapes rigid_body_state_tensor into (num_envs, num_bodies, 13) for per-environment, per-body states.
         self.rigid_body_states = gymtorch.wrap_tensor(rigid_body_state_tensor).view(self.num_envs, -1, 13)
+        # Retrieve each robot states from rigid_body_states
+        print(self.rigid_body_states.shape)
+        self.quadrobot_states = self.rigid_body_states[:, self.base_indices, :]
         # Extracts the positions and velocities of the robot’s feet from rigid_body_states.
         self.feet_pos = self.rigid_body_states[:, self.feet_indices, 0:3]
         self.feet_vel = self.rigid_body_states[:, self.feet_indices, 7:10]
@@ -230,7 +248,8 @@ class Go2Env(BaseEnv):
         if self.cfg.env.history_encoding:
              self.obs_history_buf = torch.zeros(self.num_envs, self.cfg.env.history_len, self.cfg.env.n_proprio, device=self.device, dtype=torch.float)
         # Stores a history of actions (shape: (num_envs, history_len, num_dofs)).
-        self.action_history_buf = torch.zeros(self.num_envs, self.cfg.env.history_len, self.num_dofs, device=self.device, dtype=torch.float)
+        # self.action_history_buf = torch.zeros(self.num_envs, self.cfg.env.history_len, self.num_dofs, device=self.device, dtype=torch.float)
+        self.action_history_buf = torch.zeros(self.num_envs, self.cfg.env.history_len, self.num_actions, device=self.device, dtype=torch.float)
         # Stores a history of foot contact states
         self.contact_buf = torch.zeros(self.num_envs, self.cfg.env.contact_buf_len, 4, device=self.device, dtype=torch.float)
 
@@ -247,7 +266,7 @@ class Go2Env(BaseEnv):
         self.base_lin_vel = quat_rotate_inverse(self.base_quat, self.root_states[:, 7:10])
         self.base_ang_vel = quat_rotate_inverse(self.base_quat, self.root_states[:, 10:13])
         self.projected_gravity = quat_rotate_inverse(self.base_quat, self.gravity_vec) # Gravity vector in the base frame, accounting for orientation.
-      
+        
         if self.cfg.terrain.measure_heights:
             self.height_points = self._init_height_points() # Points around the robot for sampling terrain heights (if enabled).
         self.base_height_points = self._init_base_height_points() # Points for measuring the base’s height relative to the terrain.
@@ -261,17 +280,27 @@ class Go2Env(BaseEnv):
         self.default_dof_pos = torch.zeros(self.num_dof, dtype=torch.float, device=self.device, requires_grad=False)
         self.default_start_pos = torch.zeros(self.num_dof, dtype=torch.float, device=self.device, requires_grad=False)
         
+        print(len(self.dof_names))
+        print(self.num_dofs)
+
+        for i in range(self.num_dofs):
+            print(self.dof_names[i])
+
         for i in range(self.num_dofs):
             name = self.dof_names[i]
+            name = name.replace("_r1", "")
             angle = self.cfg.init_state.default_joint_angles[name]
             start_angle = self.cfg.init_state.start_joint_angles[name]
 
             self.default_dof_pos[i] = angle
             self.default_start_pos[i] = start_angle
+        
 
+        for i in range(self.num_actions):
+            name = self.dof_names[i + 3] # Skip the first 3 joints (the spherical joint)
             found = False
             for dof_name in self.cfg.control.stiffness.keys():
-                if dof_name in name:
+                if dof_name in name and 'payload_joint' not in name:
                     self.p_gains[i] = self.cfg.control.stiffness[dof_name]
                     self.d_gains[i] = self.cfg.control.damping[dof_name]
                     found = True
@@ -358,6 +387,7 @@ class Go2Env(BaseEnv):
         # save body names from the asset
         # Stores names of rigid bodies and DOFs, and identifies foot bodies.
         body_names = self.gym.get_asset_rigid_body_names(robot_asset) # Returns names like torso, FL_thigh, FR_foot.
+        print(robot_asset)
         self.dof_names = self.gym.get_asset_dof_names(robot_asset) # Returns names like FL_hip_joint, FR_calf_joint.
         # Updates with the actual counts.
         self.num_bodies = len(body_names) 
@@ -484,6 +514,17 @@ class Go2Env(BaseEnv):
         for i in range(len(feet_names)):
             # print(feet_names[i])
             self.feet_indices[i] = self.gym.find_actor_rigid_body_handle(self.envs[0], self.actor_handles[0], feet_names[i])
+        
+        """
+        # Stores indices of feet, penalized, and termination contact bodies for use in simulation.
+        self.base_indices = torch.zeros(len(base_names), dtype=torch.long, device=self.device, requires_grad=False) # Indices of foot bodies (in all bodies) (e.g., [10, 11, 12, 13] for FR, FL, RR, RL feet).
+        for i in range(self.cfg.multi_robots.num_robots):
+            self.base_indices[i] = self.gym.find_actor_rigid_body_handle(self.envs[0], self.actor_handles[0], base_names[i])
+        """
+        # Define base indices
+        self.base_indices = torch.zeros(self.num_robots, dtype=torch.long, device=self.device, requires_grad=False)
+        for i in range(self.num_robots):
+            self.base_indices[i] = 4 + i*32
 
         self.penalised_contact_indices = torch.zeros(len(penalized_contact_names), dtype=torch.long, device=self.device, requires_grad=False) # Indices of bodies whose contact incurs a reward penalty.
         for i in range(len(penalized_contact_names)):
@@ -537,6 +578,7 @@ class Go2Env(BaseEnv):
         # Advances the physics simulation for decimation sub-steps, applying torques derived from the actions.
         for _ in range(self.cfg.control.decimation):
             self.torques = self._compute_torques(self.actions).view(self.torques.shape)
+            #TODO: Concanate the torques
             self.gym.set_dof_actuation_force_tensor(self.sim, gymtorch.unwrap_tensor(self.torques))
             self.gym.simulate(self.sim)
             # Populates Host buffers for the simulation from Device values
@@ -577,6 +619,7 @@ class Go2Env(BaseEnv):
                             #self.reindex_feet(self.contact_filt.float()-0.5),
                             # self.reindex(self.action_history_buf[:,-1])),dim=-1)
                             self.action_history_buf[:,-1]),dim=-1)
+        print(obs_buf.shape)
 
         # Creates a noise vector to add random perturbations to obs_buf, matching the observation structure.
         noise_scales = self.cfg.noise.noise_scales

@@ -114,7 +114,6 @@ class OnConstraintPolicyRunner:
                                                              high=int(self.env.max_episode_length))
 
         obs = self.env.get_observations() # 获取当前观测
-        # current_height = self.env.get_current_height()
         privileged_obs = self.env.get_privileged_observations() # 获取特权观测
         critic_obs = privileged_obs if privileged_obs is not None else obs # 如果有特权观测用它，否则用普通观测
         obs, critic_obs = obs.to(self.device), critic_obs.to(self.device) # 将 obs 和 critic_obs 移动到指定设备。
@@ -191,8 +190,8 @@ class OnConstraintPolicyRunner:
                         
                         new_ids = (dones > 0).nonzero(as_tuple=False) # new_ids: 找到已完成的回合。
                         # 将完成的回合的奖励和长度添加到缓冲区。
-                        rewbuffer.extend(cur_reward_sum[new_ids][:, 0].cpu().tolist())
-                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().tolist()) 
+                        rewbuffer.extend(cur_reward_sum[new_ids][:, 0].cpu().numpy().tolist()) 
+                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().numpy().tolist()) 
                         # 重置完成的回合的奖励和和长度。
                         cur_reward_sum[new_ids] = 0
                         cur_episode_length[new_ids] = 0
@@ -258,8 +257,6 @@ class OnConstraintPolicyRunner:
                         ep_info[key] = ep_info[key].unsqueeze(0)
                     infotensor = torch.cat((infotensor, ep_info[key].to(self.device)))
                 value = torch.mean(infotensor)
-                if isinstance(value, torch.Tensor):
-                    value = value.item()
                 self.writer.add_scalar('Episode/' + key, value, locs['it'])
                 ep_string += f"""{f'Mean episode {key}:':>{pad}} {value:.4f}\n"""
         
@@ -329,7 +326,7 @@ class OnConstraintPolicyRunner:
                        f"""{'Total time:':>{pad}} {self.tot_time:.2f}s\n"""
                        f"""{'ETA:':>{pad}} {self.tot_time / (locs['it'] + 1) * (
                                locs['num_learning_iterations'] - locs['it']):.1f}s\n""")
-        # print(log_string)
+        print(log_string)
 
     def save(self, path, infos=None):
         '''
