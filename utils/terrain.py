@@ -1,5 +1,4 @@
 import numpy as np
-import torch
 # Imports the choice function from NumPy’s random module, which allows random selection from a set of options (e.g., picking a terrain type).
 from numpy.random import choice
 # Imports the terrain_utils module from the Isaac Gym library, which provides helper functions for generating terrain (e.g., slopes, stairs).
@@ -22,8 +21,7 @@ class Terrain:
         self.cfg = cfg # Stores the configuration object in the instance variable (e.g., Go2Config.cfg) for later use.
         self.num_robots = num_robots
         self.type = cfg.mesh_type # Gets the terrain type (e.g., "plane", "trimesh", "none") from the configuration and stores it in self.type.
-        self.obstacles_tensor = torch.zeros((cfg.num_rows, cfg.num_cols, 5, 4), dtype=torch.float16)
-
+        
         # Checks if the terrain type is "none" or "plane" (a flat surface).
         # If true, the constructor exits early (return), as no further terrain generation is needed for these simple cases.
         if self.type in ["none", 'plane']:
@@ -50,7 +48,7 @@ class Terrain:
         
         self.border = int(cfg.border_size / self.cfg.horizontal_scale) # Calculates the border size (in pixels)
         self.tot_cols = int(cfg.num_cols * self.width_per_env_pixels) + 2 * self.border # Computes the total number of columns in the terrain grid, including all sub-terrains
-        self.tot_rows = int(cfg.num_rows * self.length_per_env_pixels) + 2 * self.border# Similarly, computes the total number of rows, including all sub-terrains and borders.
+        self.tot_rows = int(cfg.num_rows * self.length_per_env_pixels) + 2 * self.border # Similarly, computes the total number of rows, including all sub-terrains and borders.
 
         # this is the most important attribute of the class
         # It creates a 2D NumPy array to store the height values of the terrain.
@@ -110,15 +108,8 @@ class Terrain:
                 difficulty = i / self.cfg.num_rows
                 choice = j / self.cfg.num_cols + 0.001 # 地形百分比
                 # Generates a sub-terrain using make_terrain and adds it to the height map at (i, j).
-                # terrain = self.make_terrain(choice, difficulty)
-                # self.add_terrain_to_map(terrain, i, j)
-                if i % 2 == 0:
-                    terrain = self.make_terrain(choice, difficulty)
-                    self.add_terrain_to_map(terrain, i, j)
-                else:
-                    terrain = self.make_terrain(0, 0)
-                    self.add_terrain_to_map(terrain, i, j)
-
+                terrain = self.make_terrain(choice, difficulty)
+                self.add_terrain_to_map(terrain, i, j)
 
     
     '''
@@ -164,9 +155,9 @@ class Terrain:
         高度将增加1.6米
         因此实际坡度确实是0.4（即40%的坡度）
         '''
-        slope = difficulty * 0.5 # Slope steepness (scales with difficulty).
-        step_height = 0.03 + 0.12 * difficulty # Height of steps in stairs (increases with difficulty).
-        discrete_obstacles_height = 0.05 + difficulty * 0.15 # Height of obstacles (increases with difficulty).
+        slope = difficulty * 0.4 # Slope steepness (scales with difficulty).
+        step_height = 0.05 + 0.18 * difficulty # Height of steps in stairs (increases with difficulty).
+        discrete_obstacles_height = 0.05 + difficulty * 0.2 # Height of obstacles (increases with difficulty).
         stepping_stones_size = 1.5 * (1.05 - difficulty) # Size of stepping stones (decreases with difficulty).
         stone_distance = 0.05 if difficulty == 0 else 0.1 # Distance between stepping stones (0.05 for zero difficulty, else 0.1).
         gap_size = 1. * difficulty # Size of gaps (scales with difficulty).
@@ -182,7 +173,7 @@ class Terrain:
         
         
         elif choice < self.proportions[1]: # if choice is in the next proportion range, generates a sloped terrain and adds random height variations (rough slope)
-            terrain_utils.pyramid_sloped_terrain(terrain, slope=slope, platform_size=2.) # Creates a sloped terrain.
+            terrain_utils.pyramid_sloped_terrain(terrain, slope=slope, platform_size=3.) # Creates a sloped terrain.
             # Adds random height noise between -0.05 and 0.05 with a step size of 0.005 and a downsampled scale of 0.2.
             terrain_utils.random_uniform_terrain(terrain, min_height=-0.05, max_height=0.05, step=0.005,
                                                     downsampled_scale=0.2)
@@ -190,13 +181,13 @@ class Terrain:
             if choice < self.proportions[2]: # stairs down
                 step_height *= -1
             terrain_utils.pyramid_stairs_terrain(terrain, step_width=0.31, step_height=step_height,
-                                                    platform_size=2.)
+                                                    platform_size=3.)
         elif choice < self.proportions[4]: # Generates a terrain with discrete rectangular obstacles
             num_rectangles = 20
             rectangle_min_size = 1.
             rectangle_max_size = 2.
             terrain_utils.discrete_obstacles_terrain(terrain, discrete_obstacles_height, rectangle_min_size,
-                                                        rectangle_max_size, num_rectangles, platform_size=2.)
+                                                        rectangle_max_size, num_rectangles, platform_size=3.)
         elif choice < self.proportions[5]:  # Generates a stepping stones terrain: 创建由随机高度石块和深坑交替组成的地形.石块呈网格状排列，石块之间有固定间距的深坑,适用于训练机器人的精确落脚能力
                                             # Uses the computed stepping_stones_size and stone_distance.
                                             # Stones have zero height variation (max_height=0).
@@ -209,64 +200,6 @@ class Terrain:
             pit_terrain(terrain, depth=pit_depth, platform_size=4.)
 
         return terrain
-
-    def add_obs(self, i, j, start_x, end_x, start_y, end_y, difficulty):
-            """ adding new obstacles
-            """
-            if self.type == "plane_obs":
-                num_obst_per_terr = self.cfg.num_obs
-                difficulty = 2
-            else:
-                num_obst_per_terr = np.clip(int(difficulty), 0, 5)
-
-            obst_data = torch.zeros((5, 4))  # max 5 obstacles, 4 coordinates for each
-            center_x = (start_x + end_x) / 2
-            center_y = (start_y + end_y) / 2
-            # Calculate center region to avoid
-            avoid_radius = min((end_x - start_x), (end_y - start_y)) * 0.4  # 40% of env size
-
-            for k in range(num_obst_per_terr):# num of obstacles
-
-                # Generate random position, avoiding center
-                max_attempts = 10
-                for attempt in range(max_attempts):
-                    # Check if obstacle is too close to center
-                    obst_x = np.random.uniform(start_x, end_x)
-                    obst_y = np.random.uniform(start_y, end_y)
-                    distance_to_center = np.sqrt((obst_x - center_x)**2 + (obst_y - center_y)**2)
-                    # Check if obstacle is too close to edges (assuming max obstacle size ~8)
-                    edge_margin = 6  # pixels
-                    too_close_to_edge = (obst_x < start_x + edge_margin or 
-                                        obst_x > end_x - edge_margin or
-                                        obst_y < start_y + edge_margin or 
-                                        obst_y > end_y - edge_margin)
-                    if distance_to_center > avoid_radius and not too_close_to_edge:
-                        break
-
-                # random size
-                #length = int(0.6/ self.cfg.horizontal_scale)
-                if self.type == "plane_obs":
-                    length = np.random.uniform(8, 12.5 + difficulty * 0.75)
-                    width = np.random.uniform(8, 12.5 + difficulty * 0.75)
-                else:
-                    length = np.clip(np.random.uniform(2, 2.5 + difficulty * 0.75), 6, 6)
-                    width = np.clip(np.random.uniform(2, 2.5 + difficulty * 0.75), 6, 6)
-                height =  612
-                # height = 3/self.cfg.vertical_scale is 600
-                
-                obst_x_start = int(obst_x)
-                obst_y_start = int(obst_y)
-                obst_x_end = int(obst_x + length)
-                obst_y_end = int(obst_y + width)
-                
-                # Store as four corner points: [bottom-left, top-left, bottom-right, top-right]
-                self.obstacles_tensor[i, j, k, 0] = obst_x_start  # bottom-left corner    [1, 1]
-                self.obstacles_tensor[i, j, k, 1] = obst_y_start    # top-left corner       [1, -1]
-                self.obstacles_tensor[i, j, k, 2] = obst_x_end    # bottom-right corner   [-1, 1]
-                self.obstacles_tensor[i, j, k, 3] = obst_y_end      # top-right corner      [-1, -1]
-
-                # create obstacle
-                self.height_field_raw[int(obst_x):int(obst_x + length), int(obst_y):int(obst_y + width)] = height
 
     '''
     Adds a sub-terrain’s height map to the overall height_field_raw array.
@@ -282,10 +215,6 @@ class Terrain:
         end_y = self.border + (j + 1) * self.width_per_env_pixels
         self.height_field_raw[start_x: end_x, start_y:end_y] = terrain.height_field_raw
 
-        if self.cfg.obstacles:
-            if (i+1) % 2 != 0:
-                obst_data = self.add_obs(i, j, start_x, end_x, start_y, end_y, row / self.cfg.num_rows * 8)
-        
         env_origin_x = (i + 0.5) * self.env_length
         env_origin_y = (j + 0.5) * self.env_width
         x1 = int((self.env_length / 2. - 1) / terrain.horizontal_scale)

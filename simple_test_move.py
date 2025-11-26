@@ -41,9 +41,11 @@ if __name__ == '__main__':
     env_cfg.domain_rand.disturbance = False
     env_cfg.domain_rand.randomize_kpkd = False
     env_cfg.commands.heading_command = False
+
+    env_cfg.terrain.mesh_type = 'plane'
     
     # CRITICAL: Set the multi-robot URDF path
-    env_cfg.asset.file = "{ROOT_DIR}/resources/go2/urdf/go2_payload.urdf"
+    env_cfg.asset.file = "{ROOT_DIR}/resources/go2/urdf/go2_payload2.urdf"
     
     # Prepare environment
     sim_params = {"sim": class_to_dict(Go2Config.sim)}
@@ -97,7 +99,7 @@ if __name__ == '__main__':
     
     # Set up RGBA camera sensor for visualization
     camera_local_transform = gymapi.Transform()
-    camera_local_transform.p = gymapi.Vec3(-0.5, -1, 0.1)
+    camera_local_transform.p = gymapi.Vec3(0, -2, 1.5)
     camera_local_transform.r = gymapi.Quat.from_axis_angle(
         gymapi.Vec3(0, 0, 1), np.deg2rad(90))
     camera_props = gymapi.CameraProperties()
@@ -159,21 +161,26 @@ if __name__ == '__main__':
         env.robot_commands[0][:, 1] = 0.0
         env.robot_commands[0][:, 2] = 0.0
         
-        env.robot_commands[1][:, 0] = 0.5  # Robot 1: 0.5 m/s forward  
+        env.robot_commands[1][:, 0] = 1.0  # Robot 1: 0.5 m/s forward  
         env.robot_commands[1][:, 1] = 0.0
         env.robot_commands[1][:, 2] = 0.0
         
         # Get observations for each robot
         obs_robot0 = env.get_observations_for_robot(0)
         obs_robot1 = env.get_observations_for_robot(1)
+
+        print(obs_robot0.shape)
         
         # PROCESS OBSERVATIONS - WORKING VERSION
         try:
             # Method 1: Use available dimensions and pad if needed
+            obs_prop_r0 = obs_robot0.half()[:, 3:num_prop]
+            obs_prop_r1 = obs_robot1.half()[:, 3:num_prop]
+            """
             if num_prop <= obs_dim:
                 # We have enough for proprioceptive part
-                obs_prop_r0 = obs_robot0.half()[:, :num_prop]
-                obs_prop_r1 = obs_robot1.half()[:, :num_prop]
+                obs_prop_r0 = obs_robot0.half()[:, 3:num_prop]
+                obs_prop_r1 = obs_robot1.half()[:, 3:num_prop]
             else:
                 # Pad with zeros if we need more dimensions
                 obs_prop_r0 = torch.zeros(obs_robot0.shape[0], num_prop, 
@@ -182,16 +189,24 @@ if __name__ == '__main__':
                                          dtype=torch.float16, device=env.device)
                 obs_prop_r0[:, :obs_dim] = obs_robot0.half()
                 obs_prop_r1[:, :obs_dim] = obs_robot1.half()
+            """
             
             # Create zero history (we don't have history dimensions)
-            obs_hist_r0 = torch.zeros(obs_robot0.shape[0], num_hist, num_prop,
+            """
+            obs_hist_r0 = torch.zeros(obs_robot0.shape[0], num_hist, num_prop - 3,
                                      dtype=torch.float16, device=env.device)
-            obs_hist_r1 = torch.zeros(obs_robot1.shape[0], num_hist, num_prop,
+            obs_hist_r1 = torch.zeros(obs_robot1.shape[0], num_hist, num_prop - 3,
                                      dtype=torch.float16, device=env.device)
-            
+            """
+            obs_hist_r0 = obs_robot0.half()[:, -num_hist*num_prop:].view(-1, num_hist, num_prop)[:,:,3:]
+            obs_hist_r1 = obs_robot0.half()[:, -num_hist*num_prop:].view(-1, num_hist, num_prop)[:,:,3:]
+
             # Get actions from policy
             actions_robot0 = policy(obs_prop_r0, obs_hist_r0)
             actions_robot1 = policy(obs_prop_r1, obs_hist_r1)
+
+            print(f'robot0 action:{actions_robot0}')
+            print(f'robot1 action:{actions_robot1}')
             
         except Exception as e:
             print(f"Error in observation processing: {e}")
@@ -227,7 +242,7 @@ if __name__ == '__main__':
             
             if video is None:
                 video = cv2.VideoWriter(
-                    'record_multi_robot.mp4', 
+                    'rotate_record.mp4', 
                     cv2.VideoWriter_fourcc(*'MP4V'),
                     int(1 / env.dt), 
                     (img.shape[1], img.shape[0]))

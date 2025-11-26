@@ -4,7 +4,7 @@ import torch.nn.functional as F
 from torch.distributions import Normal
 import math 
 from modules.utils import get_activation, mlp_factory, StateHistoryEncoder,EmpiricalNormalization, mlp_batchnorm_factory, off_diagonal
-from configs.config import Go2Config
+
 '''
 Some notes:
         1) PyTorch 的 nn.Linear 层本质上只对输入的​​最后一个维度​​进行计算，前面的所有维度都被视为“批量维度”。具体规则如下：
@@ -13,33 +13,21 @@ Some notes:
 '''
 
 
-# actor
 class MlpBarlowTwinsActor(nn.Module):
-    """[Gui] I think this class(actor) is not task specific 
-    (Could set num_actions to 6 * number of robots and reshape some layers including the input dimension for our task)
-    Maybe we could stop at vel = self.vel_layer(latent)
-    Max's forward: Observation -> encoder -> vel prediction & latent representation -> action
-    """
     def __init__(self,
-                 num_prop, # proprioceptive feature
-                 num_prop_hist, #
-                 num_hist, # *** Should ask max for clarity but I guess it is either number of historic actions or num of robots in a hunting group
+                 num_prop,
+                 num_hist,
                  obs_encoder_dims,
-                 mlp_encoder_dims, # Dimensions of hidden layers and output layer of the mlp encoder
-                 actor_dims, # actor's hidden layer dim
-                 latent_dim, # latent's dimension
-                 num_actions, # Size of the action vector (6 * number of robots for our task)
+                 mlp_encoder_dims,
+                 actor_dims,
+                 latent_dim,
+                 num_actions,
                  activation) -> None:
         super(MlpBarlowTwinsActor,self).__init__()
-        self.cnt = 0
-        self.num_prop = num_prop #  proprioceptive feature
+        self.num_prop = num_prop
         self.num_hist = num_hist
-        self.num_prop_hist = num_prop_hist
 
-        self.normalizer = EmpiricalNormalization(shape=num_prop)
-        # print('num_prop is when init normalizer is',num_prop)
         self.obs_normalizer = EmpiricalNormalization(shape=num_prop)
-        self.obs_hist_normalizer = EmpiricalNormalization(shape=num_prop_hist)
         
         self.mlp_encoder = nn.Sequential(*mlp_batchnorm_factory(activation=activation,
                                  input_dims=num_prop*num_hist,
@@ -72,12 +60,7 @@ class MlpBarlowTwinsActor(nn.Module):
 
     def normalize(self,obs,obs_hist):
         obs = self.obs_normalizer(obs)
-        # print('the cnt is', self.cnt)
-        # self.cnt +=1
-        # print('obs shape in normalize is ',obs.shape)
-        # print('obs_hist shape in normalize is ',obs_hist.shape)
-        obs_hist = self.obs_hist_normalizer(obs_hist.reshape(-1,self.num_prop_hist)).reshape(-1,10,self.num_prop_hist)
-        # print('obs_hist is returned successfully')
+        obs_hist = self.obs_normalizer(obs_hist.reshape(-1,self.num_prop)).reshape(-1,10,self.num_prop)
         return obs,obs_hist
 
     def forward(self,obs,obs_hist):
@@ -85,31 +68,28 @@ class MlpBarlowTwinsActor(nn.Module):
         # 这里使用的是历史4个+当前作为的mlp_encoder输入
         obs,obs_hist = self.normalize(obs,obs_hist)
         # with torch.no_grad():
-        # combine hist and current obs
         obs_hist_full = torch.cat([
                 obs_hist[:,1:,:],
                 obs.unsqueeze(1)
             ], dim=1)
-        b,_,_ = obs_hist_full.size() # Batch size, history length, feature dim
+        b,_,_ = obs_hist_full.size()
         
         with torch.no_grad():
             latent = self.mlp_encoder(obs_hist_full[:,5:,:].reshape(b,-1))
-            z = self.latent_layer(latent) # Latent representation
-            vel = self.vel_layer(latent) # Velocity prediction
-
+            z = self.latent_layer(latent)
+            vel = self.vel_layer(latent)
             # vel = self.history_encoder(obs_hist_full).detach()
             # #z = F.normalize(latents[:,3:],dim=-1,p=2).detach()
             # z = latents[:,3:].detach()
             # vel = latents[:,:3].detach()
-        actor_input = torch.cat([vel.detach(),z.detach(),obs.detach()],dim=-1) # concat for action input
+        actor_input = torch.cat([vel.detach(),z.detach(),obs.detach()],dim=-1)
         mean  = self.actor(actor_input)
         # mean = self.actor(torch.cat([vel.detach(),z.detach()],dim=-1),obs.detach())
-        return mean #used for action distribution
+        return mean
     
 
     def BarlowTwinsLoss(self,obs,obs_hist,priv,weight):
-        obs,obs_hist = self.normalize(obs,obs_hist) 
-        
+        obs,obs_hist = self.normalize(obs,obs_hist)
 
         obs = obs.detach()
         obs_hist = obs_hist.detach()
@@ -150,9 +130,8 @@ class MlpBarlowTwinsActor(nn.Module):
         return loss
 
 
-# critic
+
 class ActorCriticBarlowTwins(nn.Module):
-    """Need to edit the value function calculation"""
     is_recurrent = False
     def __init__(self,  num_prop,
                         num_scan,
@@ -180,14 +159,14 @@ class ActorCriticBarlowTwins(nn.Module):
         self.if_scan_encode = scan_encoder_dims is not None and num_scan > 0
 
         # n_proprio + n_scan + history_len*n_proprio + n_priv_latent
-        self.num_obs = num_prop + num_scan + num_hist * (num_prop + num_scan) + num_priv_latent
-        self.obs_normalize = EmpiricalNormalization(num_prop + num_scan + num_priv_latent)
+        self.num_obs = num_prop + num_scan + num_hist * num_prop + num_priv_latent
+        self.obs_normalize = EmpiricalNormalization(self.num_obs)
 
         self.teacher_act = kwargs['teacher_act']
         if self.teacher_act:
             print("ppo with teacher actor")
         else:
-            print("ppo without teacher actor")
+            print("ppo with teacher actor")
 
         self.imi_flag = kwargs['imi_flag']
         if self.imi_flag:
@@ -218,18 +197,8 @@ class ActorCriticBarlowTwins(nn.Module):
         self.history_encoder = StateHistoryEncoder(activation, num_prop, num_hist, 16)
 
         # #MlpBarlowTwinsActor
-        #self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop-3,
-                                    #   num_hist=5,
-                                    #   num_actions=num_actions,
-                                    #   actor_dims=[512,256,128],
-                                    #   mlp_encoder_dims=[128,64],
-                                    #   activation=activation,
-                                    #   latent_dim=16,
-                                    #   obs_encoder_dims=[128,64])
-
-        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop-3+num_scan,
+        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop-3,
                                       num_hist=5,
-                                      num_prop_hist=num_prop-3+num_scan,
                                       num_actions=num_actions,
                                       actor_dims=[512,256,128],
                                       mlp_encoder_dims=[128,64],
@@ -303,17 +272,13 @@ class ActorCriticBarlowTwins(nn.Module):
         # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)
         
         # 和上面相比，除去了linear velocity，因为linear velocity在deploy的时候其实是不知道的
-        #obs_prop = obs[:, 3:self.num_prop] #didnt include terrain height,only first 45
-        obs_prop = obs[:, 3:self.num_prop+self.num_scan]
-        # obs_hist only get the obs_history_buf part, also doesnt include height 
-        # print('num_prop:',self.num_prop)
-        obs_hist = obs[:, -self.num_hist*(self.num_prop+self.num_scan):].view(-1, self.num_hist, (self.num_prop+self.num_scan))[:,:,3:]
-        #print('obs_hist shape in act_teacher:',obs_hist.shape)
+        obs_prop = obs[:, 3:self.num_prop]
+        obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)[:,:,3:]
         mean = self.actor_teacher_backbone(obs_prop,obs_hist)
         return mean
         
     def evaluate(self, obs, **kwargs):
-        obs = self.obs_normalize(obs) # the x 
+        obs = self.obs_normalize(obs)
 
         obs_prop = obs[:, :self.num_prop]
         
@@ -326,7 +291,6 @@ class ActorCriticBarlowTwins(nn.Module):
         return value
     
     def evaluate_cost(self,obs, **kwargs):
-        # print('now running evaluate_cost')
         obs = self.obs_normalize(obs)
 
         obs_prop = obs[:, :self.num_prop]
@@ -354,12 +318,8 @@ class ActorCriticBarlowTwins(nn.Module):
     def imitation_learning_loss(self, obs,imi_weight=1):
         # obs_prop = obs[:, :self.num_prop]
         # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)
-        if Go2Config.terrain.measure_heights:
-            obs_prop = obs[:, 3:self.num_prop + self.num_scan] #height
-        else:
-            obs_prop = obs[:, 3:self.num_prop]
-
-        obs_hist = obs[:, -self.num_hist* (self.num_prop+self.num_scan) :].view(-1, self.num_hist, self.num_prop+self.num_scan)
+        obs_prop = obs[:, 3:self.num_prop]
+        obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)
         scan = obs[:, self.num_prop:self.num_prop + self.num_scan]
         # contact = obs[:, self.num_prop + self.num_scan: self.num_prop + self.num_scan + 4]
         # vel = obs_hist[:,-1,:3]
@@ -381,8 +341,8 @@ class ActorCriticBarlowTwins(nn.Module):
     def save_torch_jit_policy(self,path,device):
         self.actor_teacher_backbone.eval()
 
-        obs_demo_input = torch.randn(1,self.num_prop-3+self.num_scan).half().to(device)
-        hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3+self.num_scan).half().to(device)
+        obs_demo_input = torch.randn(1,self.num_prop-3).half().to(device)
+        hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3).half().to(device)
         model_jit = torch.jit.trace(self.actor_teacher_backbone,(obs_demo_input,hist_demo_input))
         model_jit.save(path)
     
@@ -401,6 +361,3 @@ class ActorCriticBarlowTwins(nn.Module):
         input_names=['obs','hist'],
         output_names=['act'],
     )
-
-
-

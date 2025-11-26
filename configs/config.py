@@ -4,7 +4,6 @@ Explanation: This line imports the inspect module, a built-in Python library tha
 such as modules, classes, and functions. In this code, inspect is used to check if an attribute is a class (via inspect.isclass).
 '''
 import inspect
-import math
 
 '''
 Explanation: This defines a new class named BaseConfig. 
@@ -99,8 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 192 # 4992 # total number of robots
-        num_robots = 3 # number of robots per environment
+        num_envs = 4096
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
         This could represent, for example, 187 distance measurements in a scan of the environment.
@@ -117,7 +115,7 @@ class Go2Config(BaseConfig):
         '''
         Explanation: Defines the number of proprioceptive observations (sensory data from the robot’s internal state, like joint angles or velocities.
         '''
-        n_proprio = 45 + 9
+        n_proprio = 45 + 3
         '''
         Explanation: Specifies the length of the observation history, 
         meaning the robot considers the past $history_len$ time steps of proprioceptive data. This helps capture temporal patterns, like motion trends.
@@ -126,17 +124,16 @@ class Go2Config(BaseConfig):
         '''
         Explanation: Calculates the total number of observations the RL policy receives.
         '''
-        num_observations = n_proprio + n_scan + history_len*(n_proprio+n_scan) + n_priv_latent
+        num_observations = n_proprio + n_scan + history_len*n_proprio + n_priv_latent
 
-        num_privileged_obs = n_proprio + n_scan + n_priv_latent # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
+        num_privileged_obs = None # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
         num_actions = 12
         env_spacing = 3.  # not used with heightfields/trimeshes 
         send_timeouts = True # send time out information to the algorithm
-        episode_length_s = 15. # episode length in seconds
+        episode_length_s = 20 # episode length in seconds
         history_encoding = True
         include_foot_contacts = True
         contact_buf_len = 100
-        episode_duration = 1 # episode duration in seconds, navigation reward is activate in last 1 seconds
     '''
     This class specifies the initial state of the robot, such as its position and joint angles, when the simulation starts.
     '''    
@@ -148,7 +145,7 @@ class Go2Config(BaseConfig):
         Actually, the robot states now are created at the env_origins (zero height), and reset at random heights, rather than pos here.
         The reason may be due to the motivation of push recovery.
         '''
-        pos = [0.0, 0.0, 0.45] # x,y,z 42 [m]
+        pos = [0.0, 0.0, 0.42] # x,y,z [m]
         """
           unitree go2 sdk order:
                -0.1 <-3 FR_hip_joint 0 -> 0.0
@@ -185,6 +182,10 @@ class Go2Config(BaseConfig):
             'RL_calf_joint': -1.5,    # [rad]
             'FR_calf_joint': -1.5,  # [rad]
             'RR_calf_joint': -1.5,    # [rad]
+
+            'payload_joint_x': 0,
+            'payload_joint_y': 0,
+            'payload_joint_z': 0,
         }
         
         '''
@@ -207,6 +208,10 @@ class Go2Config(BaseConfig):
             'RL_calf_joint': -1.8,    # [rad]
             'FR_calf_joint': -1.8,  # [rad]
             'RR_calf_joint': -1.8,    # [rad]
+
+            'payload_joint_x': 0,
+            'payload_joint_y': 0,
+            'payload_joint_z': 0,
         }
         
         '''
@@ -262,28 +267,27 @@ class Go2Config(BaseConfig):
         Explanation: Enables curriculum learning, where the task difficulty (e.g., command ranges) increases gradually 
         during training to help the policy learn progressively.
         '''
-        hunting = True
-        curriculum = False
+        curriculum = True
         '''
         Explanation: Sets the maximum values for the curriculum in forward (1.5 m/s), backward (1.0 m/s), and lateral (1.0 m/s) linear velocities. 
         The curriculum starts with smaller ranges and scales up to these maximums.
         '''
-        max_speed_curriculum = 2.0
-        min_speed_curriculum = 0.0
+        max_forward_curriculum = 1.5
+        max_backward_curriculum = 1.0
         max_lat_curriculum = 1.0
         '''
         Explanation: Specifies that the robot tracks 4 commands: linear velocity in x (forward/backward), 
         linear velocity in y (lateral), angular velocity around yaw (rotation), and heading (target orientation).
         '''
-        num_commands = 3  # default: lin_vel_x, lin_vel_y, ang_vel_yaw, heading (in heading mode ang_vel_yaw is recomputed from heading error)
+        num_commands = 4  # default: lin_vel_x, lin_vel_y, ang_vel_yaw, heading (in heading mode ang_vel_yaw is recomputed from heading error)
         '''
         Explanation: Sets the time interval (10 seconds) after which new random commands are sampled, introducing variety in training.
         '''
-        resampling_time = 0.1  # time before command are changed[s]
+        resampling_time = 10.  # time before command are changed[s]
         '''
         Explanation: Enables heading-based control, where the angular velocity command (ang_vel_yaw) is computed based on the error between the current and target heading.
         '''
-        heading_command = False  # if true: compute ang vel command from heading error
+        heading_command = True  # if true: compute ang vel command from heading error
         ''''
         Explanation: Indicates that commands are in the robot’s local frame (not global world coordinates), 
         meaning velocities are relative to the robot’s orientation.
@@ -300,13 +304,10 @@ class Go2Config(BaseConfig):
         '''
         class ranges:
             # 注意这里是初始的，会收到上面的curriculum max的影响，实际training过程是随动的
-            edges = 1.5*math.sqrt(3)
-            radius = 1.5 # [m]
-            lin_vel = [0.5, 0.5] # [m/s]
-            ang_vel_yaw = [-1.0, 1.0] # min max [rad/s]
-            distance = [7.75, 7.75] # [m]
-            direction = [-3.14, 3.14] # [rad]
-            heading = [-0., 0.]
+            lin_vel_x = [-0.5, 0.5]  # min max [m/s]
+            lin_vel_y = [-0.5, 0.5]  # min max [m/s]
+            ang_vel_yaw = [-1, 1]  # min max [rad/s]
+            heading = [-3.14, 3.14]
 
     '''
     This class configures the robot’s physical model and simulation properties.
@@ -318,17 +319,24 @@ class Go2Config(BaseConfig):
         实际会使用 format() 方法将 {ROOT_DIR} 替换为实际的根目录路径（ROOT_DIR 是预先定义的全局变量，如项目根目录）
         作用：动态生成绝对路径，避免硬编码，使代码在不同机器上可移植。
         '''
-        file = '{ROOT_DIR}/resources/go2/urdf/go2.urdf' 
+        # file = '{ROOT_DIR}/resources/go2/urdf/go2.urdf'
+        file = '{ROOT_DIR}/resources/go2/urdf/go2_payload2.urdf'
         
         '''
         Names the foot links in the URDF as "foot", used for detecting ground contacts.
         '''
         foot_name = "foot"
+
+        '''
+        Names the base links in the URDF as "base"        
+        '''
+        base_name = "base"
         
         '''
         Sets the robot’s name to "go2", used for identification of actor_handle name in the simulation.
         '''
-        name = "go2"
+        # name = "go2"
+        name = "go2_payload2" # For 2 robots case
         
         '''
         Specifies body parts (thigh, calf) where contacts with the ground are penalized in the reward function, discouraging undesirable collisions.
@@ -391,7 +399,6 @@ class Go2Config(BaseConfig):
         
         tracking_sigma = 0.25  # tracking reward = exp(-error^2/sigma)
         max_contact_force = 100.  # forces above this value are penalized
-        exploration_flag = True
         
         '''
         Assigns weights to reward terms (negative for penalties, positive for rewards)
@@ -403,20 +410,18 @@ class Go2Config(BaseConfig):
             # foot_slide = -0.1
             
             
-            # lin_vel = 0.5
-            # ang_vel = 0.25
+            tracking_lin_vel = 2.0
+            tracking_ang_vel = 1.0
             upward = 0.5
             has_contact = 0.5
             
             foot_clearance_up = -0.5
             foot_mirror_up = -0.05
             foot_slide_up = -0.05
-            # collision = -1
             collision_up = -1
             base_height_up = -10.0
             stumble_up = -0.05
     
-            # stand_still = -0.15
             stand_nice = -0.1
             #lin_vel_z_up = -4.0
             lin_vel_z_up = -4.0
@@ -433,28 +438,8 @@ class Go2Config(BaseConfig):
             # base_height = -1.0
             action_rate = -0.01
             action_smoothness=-0.01
-
-            goal_reaching = .75
-            # goal_direction = .25
-            encircle = 1.25
-            sub_encircle = .75
-            # formation = .5
-            # run = 0.2
-            hunting_direction = .25
-            stalling = -1.
-            # not_completed = 0.1
-            # completed = .5
-            # reform = .25
-
             # foot_clearance= -0.01
             # orientation=-0.2
-
-            # formation = 0.
-            # sub_formation = .25
-            # no_obstacle_in_front = -.25
-            forward_motion_ratio = .75
-            too_close = -.25
-            # forward_with_no_obstacle = 1
 
 
     '''
@@ -471,7 +456,7 @@ class Go2Config(BaseConfig):
         '''
         Disables randomization of restitution (bounciness), but specifies a range (0.0 to 1.0) if enabled.
         '''
-        randomize_restitution = True
+        randomize_restitution = False
         restitution_range = [0.0,1.0]
         
         '''
@@ -491,7 +476,7 @@ class Go2Config(BaseConfig):
         Enables random pushes on the robot every 15 seconds, with a maximum push velocity of 1 m/s in the xy-plane, simulating disturbances.
         '''
         push_robots = True
-        push_interval_s = 7
+        push_interval_s = 15
         max_push_vel_xy = 1
 
         
@@ -531,7 +516,7 @@ class Go2Config(BaseConfig):
         use_camera = False
         camera_num_envs = 192 # 192 environments use the camera.
         camera_terrain_num_rows = 10 # Camera captures a 10x20 grid of terrain heights.
-        camera_terrain_num_cols = 10
+        camera_terrain_num_cols = 20
 
         position = [0.27, 0, 0.03]  # front camera
         angle = [-5, 5]  # positive pitch down
@@ -615,28 +600,26 @@ class Go2Config(BaseConfig):
         Sets the terrain type to trimesh, a triangle mesh for complex, realistic terrain (as opposed to a simpler heightfield or plane).
         '''
         mesh_type = 'trimesh'  # "heightfield" # none, plane, heightfield or trimesh
-        play = False
         '''
         rough terrain only: Enables height measurements of the terrain, used in observations (e.g., n_scan).
         '''
-        measure_heights = True
+        measure_heights = False
         '''
         Disables including action-observation pair buffers, which might be used for specific RL algorithms but are not needed here.
         '''
         include_act_obs_pair_buf = False
-
-        obstacles = True
+        
         
         horizontal_scale = 0.1  # [m] 地形的水平缩放因子 每个单位相当于0.1m
         vertical_scale = 0.005  # [m] 地形的垂直缩放因子 每个单位相当于0.005m
-        border_size = 15  # [m] 是所有terrain以外的边界的大小，高度是0
+        border_size = 25  # [m] 是所有terrain以外的边界的大小，高度是0
         curriculum = True
         static_friction = 1.0
         dynamic_friction = 1.0 #地面friction设置的都比较大，domain rand的是机器人asset 的rigid body
         restitution = 0. # 硬地面
         # 1mx1.6m rectangle (without center line)
-        measured_points_x = [-0.4, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
-                             0.8, 0.9, 1.0, 1.1, 1.2]  
+        measured_points_x = [-0.8, -0.7, -0.6, -0.5, -0.4, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
+                             0.8]  
         measured_points_y = [-0.5, -0.4, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.3, 0.4, 0.5]
 
         # measured_points_x = [-0.45, -0.3, -0.15, 0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.05, 1.2] # 1mx1.6m rectangle (without center line)
@@ -644,11 +627,11 @@ class Go2Config(BaseConfig):
 
         selected = False  # select a unique terrain type and pass all arguments
         terrain_kwargs = None  # Dict of arguments for selected terrain
-        max_init_terrain_level = 0  # starting curriculum state
-        terrain_length = 7.
-        terrain_width = 7.
-        num_rows = 5  # number of terrain rows (difficulty levels)
-        num_cols = 5  # number of terrain cols (types)
+        max_init_terrain_level = 5  # starting curriculum state
+        terrain_length = 8.
+        terrain_width = 8.
+        num_rows = 10  # number of terrain rows (difficulty levels)
+        num_cols = 20  # number of terrain cols (types)
         # terrain types: [smooth slope, rough slope, stairs up, stairs down, discrete]
         terrain_proportions = [0.1, 0.1, 0.35, 0.25, 0.2]
         # terrain_proportions = [0.1, 0.2, 0.30, 0.30, 0.1]
@@ -666,13 +649,6 @@ class Go2Config(BaseConfig):
             dof_pos = 1.0
             dof_vel = 0.05
             height_measurements = 5.0
-            
-            x_pos = 1.0
-            y_pos = 1.0
-            yaw = [-1.0, 1.0]
-            heading = 1.0
-            height_measurements = 5.0
-
         clip_observations = 100.
         #clip_actions = 1.2
         clip_actions = 100
@@ -691,8 +667,6 @@ class Go2Config(BaseConfig):
             gravity = 0.05
             height_measurements = 0.02
             contact_states = 0.05
-            hunting = 0.1
-            ratio = 0.02
 
     # viewer camera:
     class viewer:
@@ -723,6 +697,9 @@ class Go2Config(BaseConfig):
             max_gpu_contact_pairs = 2 ** 23  # 2**24 -> needed for 8000 envs and more
             default_buffer_size_multiplier = 5
             contact_collection = 2  # 0: never, 1: last sub-step, 2: all sub-steps (default=2)
+
+    class multi_robots:
+        num_robots = 2
 
 
 class Go2PPOCfg(BaseConfig):
@@ -858,7 +835,7 @@ class Go2PPOCfg(BaseConfig):
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
         resume = False
-        resume_path = 'logs/rough_go2_constraint/Aug19_16-39-10_go2_barlowtwins/model_10000.pt' # updated from load_run and chkpt
+        resume_path = '' # updated from load_run and chkpt
         save_interval = 100 # check for potential saves every this many iterations
         
     class depth_encoder:

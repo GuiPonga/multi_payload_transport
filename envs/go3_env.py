@@ -423,6 +423,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.dof_vel = self.dof_state.view(self.num_envs, -1, 2)[..., 1]
         
         print(f"\nInitializing buffers...")
+        print(f"  DOF shape: {self.dof_state.shape}")
         print(f"  DOF pos shape: {self.dof_pos.shape}")
         print(f"  Rigid body states shape: {self.rigid_body_states.shape}")
         
@@ -540,6 +541,10 @@ class MultiRobotGo2Env(BaseEnv):
             
             self.robot_contact_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.contact_buf_len, 4, device=self.device)
+
+        #TODO initialize robots rewards and costs buffer dict like obs
+        self.robot_rew_buf = {}
+        self.robot_cost_buf = {}
         
         # Common buffers
         self.common_step_counter = 0
@@ -738,17 +743,18 @@ class MultiRobotGo2Env(BaseEnv):
         # Return observations as dictionary
         
         ## Rolling the observation history buffer, keeping the new in the oldest slot
+        """
         for robot_id in range(self.num_robots_per_env):
             self.robot_obs_history_buf[robot_id] = torch.cat([
                 self.robot_obs_history_buf[robot_id][:, 1:].clone(),
                 self.robot_obs_buf[robot_id][:, None, :].clone()
             ], dim=1)   
-
+        """
         obs_dict = {robot_id: self.robot_obs_buf[robot_id] 
                    for robot_id in range(self.num_robots_per_env)}
         
         return obs_dict, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras
-
+        
 
     def _compute_torques_for_robot(self, robot_id: int) -> torch.Tensor:
         """Compute PD control torques for a specific robot"""
@@ -939,6 +945,7 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_action_history_buf[robot_id][:, -1]                     # 12
             ), dim=-1)
 
+
             # Add noise if configured
             if self.cfg.noise.add_noise:
                 noise_scales = self.cfg.noise.noise_scales
@@ -959,13 +966,14 @@ class MultiRobotGo2Env(BaseEnv):
             ## To see if anything is off
 
             # print(f"Robot {robot_id} observation dimensions:")
+            """
             print(f"  Base linear velocity: {self.robot_base_lin_vel[robot_id].shape[1]} dimensions,{self.robot_base_lin_vel[robot_id]}")
             print(f"  Base angular velocity: {self.robot_base_ang_vel[robot_id].shape[1]} dimensions, {self.robot_base_ang_vel[robot_id]}")
             print(f"  Projected gravity: {self.robot_projected_gravity[robot_id].shape[1]} dimensions", f"{self.robot_projected_gravity[robot_id]}")
             print(f"  Commands: {self.robot_commands[robot_id][:, :3].shape[1]} dimensions")
             print(f"  DOF positions: {self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * self.obs_scales.dof_pos).shape[1]} dimensions", f"{self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * self.obs_scales.dof_pos)}")
             print(f"  DOF velocities: {self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel).shape[1]} dimensions", f"{self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel)}")
-
+            """
             # # Add privileged information
             # priv_latent = torch.cat((
             #     self.reindex_feet(self.robot_contact_filt[robot_id].float() - 0.5),  # 4
@@ -974,15 +982,24 @@ class MultiRobotGo2Env(BaseEnv):
             # ), dim=-1)  # Total: 4+1+4 = 9 dimensions
             
             # # # Final observation: 48 + 9 = 57 dimensions
-            # self.robot_obs_buf[robot_id] = torch.cat([obs_buf, priv_latent], dim=-1) #(No privileged information during testing)
+            self.robot_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
 
             # Skip history for now to avoid dimension issues
             if self.cfg.env.history_encoding:
                 # Initialize with current observation repeated
-                self.robot_obs_buf[robot_id] = obs_buf
-                self.robot_obs_history_buf[robot_id] = torch.stack(
-                    [self.robot_obs_buf[robot_id]] * self.cfg.env.history_len, dim=1)
+                # self.robot_obs_buf[robot_id] = obs_buf
+                self.robot_obs_history_buf[robot_id] = torch.where(
+                    (self.episode_length_buf <= 1)[:, None, None], 
+                    torch.stack([obs_buf] * self.cfg.env.history_len, dim=1),
+                    torch.cat([
+                        self.robot_obs_history_buf[robot_id][:, 1:],
+                        obs_buf.unsqueeze(1)
+                    ], dim=1)
+                )
+
+            print(f'obs_buf: {self.robot_obs_buf[robot_id].shape}')
+            print(f'his_buf: {self.robot_obs_buf[robot_id].shape}')
                 
 
             '''There is some issues with the observations I guess'''

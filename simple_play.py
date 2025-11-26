@@ -3,12 +3,12 @@ import cv2
 import os
 
 from isaacgym import gymapi
-from envs.go2_env import Go2Env
+from multitransport.envs.unused.go2_env import Go2Env
 from utils.helpers import get_args,class_to_dict,parse_sim_params
 
 import numpy as np
 import torch
-from global_config import ROOT_DIR
+from multitransport.global_config import ROOT_DIR
 import datetime
 from modules.actor_critic import ActorCriticBarlowTwins
 

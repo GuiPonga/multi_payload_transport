@@ -1,9 +1,9 @@
 from configs.config import Go2Config, Go2PPOCfg
-from envs.go2_env import Go2Env
+from multitransport.envs.unused.go2_env import Go2Env
 from utils.helpers import get_args, class_to_dict, parse_sim_params
 import os
 from datetime import datetime
-from global_config import ROOT_DIR
+from multitransport.global_config import ROOT_DIR
 from runners.on_policy_constraint_runner import OnConstraintPolicyRunner
 
 if __name__ == '__main__':
