@@ -406,7 +406,8 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Wrap in PyTorch tensors
         self.root_states = gymtorch.wrap_tensor(actor_root_state)
-        self.base_quat = self.root_states[:, 3:7]
+        #self.base_quat = self.root_states[:, 3:7]
+        self.root_quat = self.root_states[:, 3:7]
         
         self.dof_state = gymtorch.wrap_tensor(dof_state_tensor)
         self.rigid_body_states = gymtorch.wrap_tensor(rigid_body_state_tensor).view(
@@ -423,8 +424,14 @@ class MultiRobotGo2Env(BaseEnv):
         self.dof_vel = self.dof_state.view(self.num_envs, -1, 2)[..., 1]
         
         print(f"\nInitializing buffers...")
+        print(f"  DOF shape: {self.dof_state.shape}")
         print(f"  DOF pos shape: {self.dof_pos.shape}")
         print(f"  Rigid body states shape: {self.rigid_body_states.shape}")
+
+        # Target Position
+        self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device) #TODO: Change to actual command
+        self.target_pos = quat_rotate_inverse(
+                self.root_quat, self.command_target_world - self.root_states[:, 0:3]) #Apply quaternion
         
         # ================ PER-ROBOT STATE BUFFERS ================
         self.robot_base_states = {}
@@ -449,6 +456,9 @@ class MultiRobotGo2Env(BaseEnv):
         self.robot_actions = {}
         self.robot_last_actions = {}
         self.robot_commands = {}
+
+        self.robot_carrier_pos = {}
+
         
         # Domain randomization buffers (per robot)
         self.robot_motor_strength = {}
@@ -461,12 +471,18 @@ class MultiRobotGo2Env(BaseEnv):
             base_idx = self.robot_base_indices[robot_id]
             self.robot_base_states[robot_id] = self.rigid_body_states[:, base_idx, :]
             self.robot_base_pos[robot_id] = self.robot_base_states[robot_id][:, :3]
+            print(f'robot_carrier_pos:{self.rigid_body_states[:, 0, :][:, :3]}')
+            print(f'from the root: {self.root_states[:, 0:3]}')
             self.robot_base_quat[robot_id] = self.robot_base_states[robot_id][:, 3:7]
             
             # Initialize velocity tensors
             self.robot_base_lin_vel[robot_id] = torch.zeros(self.num_envs, 3, device=self.device)
             self.robot_base_ang_vel[robot_id] = torch.zeros(self.num_envs, 3, device=self.device)
             self.robot_projected_gravity[robot_id] = torch.zeros(self.num_envs, 3, device=self.device)
+
+            # Initialize vectors for high level observation
+            self.robot_carrier_pos[robot_id] = quat_rotate_inverse(
+                self.robot_base_quat[robot_id], self.root_states[:, 0:3] - self.robot_base_pos[robot_id])
             
             # Extract DOF states using CORRECT indices
             dof_start, dof_end = self.robot_dof_indices[robot_id]
@@ -520,26 +536,36 @@ class MultiRobotGo2Env(BaseEnv):
                 device=self.device, requires_grad=False)
         
         # Observation buffers (per robot)
-        self.robot_obs_buf = {}
-        self.robot_obs_history_buf = {}
-        self.robot_action_history_buf = {}
+        self.robot_low_obs_buf = {}
+        self.robot_low_obs_history_buf = {}
+        self.robot_low_action_history_buf = {}
         self.robot_contact_buf = {}
+
+        self.robot_high_obs_buf = {}
+        self.robot_high_obs_history_buf = {}
+        self.robot_high_action_history_buf = {}
+        
         
         for robot_id in range(self.num_robots_per_env):
             obs_size = self.cfg.env.n_proprio
-            self.robot_obs_buf[robot_id] = torch.zeros(self.num_envs, obs_size,
-                                                       device=self.device)
+            high_obs_size = 6 # 3D vectors pointed to the target and carrier
+            self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, obs_size, device=self.device)
+            self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, high_obs_size, device=self.device)
             
             if self.cfg.env.history_encoding:
-                self.robot_obs_history_buf[robot_id] = torch.zeros(
+                self.robot_low_obs_history_buf[robot_id] = torch.zeros(
                     self.num_envs, self.cfg.env.history_len, obs_size,
                     device=self.device)
             
-            self.robot_action_history_buf[robot_id] = torch.zeros(
+            self.robot_low_action_history_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.history_len, 12, device=self.device)
             
             self.robot_contact_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.contact_buf_len, 4, device=self.device)
+
+        #initialize robots rewards and costs buffer dict like obs
+        self.robot_rew_buf = {}
+        self.robot_cost_buf = {}
         
         # Common buffers
         self.common_step_counter = 0
@@ -680,8 +706,8 @@ class MultiRobotGo2Env(BaseEnv):
                 actions = actions_dict[robot_id].to(self.device)
                 
                 # Update action history
-                self.robot_action_history_buf[robot_id] = torch.cat([
-                    self.robot_action_history_buf[robot_id][:, 1:].clone(),
+                self.robot_low_action_history_buf[robot_id] = torch.cat([
+                    self.robot_low_action_history_buf[robot_id][:, 1:].clone(),
                     actions[:, None, :].clone()
                 ], dim=1)
                 
@@ -726,8 +752,10 @@ class MultiRobotGo2Env(BaseEnv):
         # Clip observations
         clip_obs = self.cfg.normalization.clip_observations
         for robot_id in range(self.num_robots_per_env):
-            self.robot_obs_buf[robot_id] = torch.clip(
-                self.robot_obs_buf[robot_id], -clip_obs, clip_obs)
+            self.robot_low_obs_buf[robot_id] = torch.clip(
+                self.robot_low_obs_buf[robot_id], -clip_obs, clip_obs)
+            self.robot_high_obs_buf[robot_id] = torch.clip(
+                self.robot_high_obs_buf[robot_id], -clip_obs, clip_obs)
         
         # Update depth buffer if enabled
         if self.cfg.depth.use_camera and self.global_counter % self.cfg.depth.update_interval == 0:
@@ -738,17 +766,18 @@ class MultiRobotGo2Env(BaseEnv):
         # Return observations as dictionary
         
         ## Rolling the observation history buffer, keeping the new in the oldest slot
+        """
         for robot_id in range(self.num_robots_per_env):
-            self.robot_obs_history_buf[robot_id] = torch.cat([
-                self.robot_obs_history_buf[robot_id][:, 1:].clone(),
-                self.robot_obs_buf[robot_id][:, None, :].clone()
+            self.robot_low_obs_history_buf[robot_id] = torch.cat([
+                self.robot_low_obs_history_buf[robot_id][:, 1:].clone(),
+                self.robot_low_obs_buf[robot_id][:, None, :].clone()
             ], dim=1)   
-
-        obs_dict = {robot_id: self.robot_obs_buf[robot_id] 
+        """
+        obs_dict = {robot_id: self.robot_low_obs_buf[robot_id] 
                    for robot_id in range(self.num_robots_per_env)}
         
         return obs_dict, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras
-
+        
 
     def _compute_torques_for_robot(self, robot_id: int) -> torch.Tensor:
         """Compute PD control torques for a specific robot"""
@@ -817,6 +846,10 @@ class MultiRobotGo2Env(BaseEnv):
         # Update episode counters
         self.episode_length_buf += 1
         self.common_step_counter += 1
+
+        # Update target position
+        self.target_pos = quat_rotate_inverse(
+                self.root_quat, self.command_target_world - self.root_states[:, 0:3])
         
         # Update per-robot states
         self._post_physics_step_callback()
@@ -869,6 +902,9 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_base_quat[robot_id], base_ang_vel_world)
             self.robot_projected_gravity[robot_id] = quat_rotate_inverse(
                 self.robot_base_quat[robot_id], self.gravity_vec)
+            
+            self.robot_carrier_pos[robot_id] = quat_rotate_inverse(
+                self.robot_base_quat[robot_id], self.root_states[:, 0:3] - self.robot_base_pos[robot_id])
             
             # Update feet states
             feet_indices = self.feet_indices_per_robot[robot_id]
@@ -936,8 +972,19 @@ class MultiRobotGo2Env(BaseEnv):
                 self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * 
                         self.obs_scales.dof_pos),                               # 12
                 self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel), # 12
-                self.robot_action_history_buf[robot_id][:, -1]                     # 12
+                self.robot_low_action_history_buf[robot_id][:, -1]                     # 12
             ), dim=-1)
+
+            high_obs_buf = torch.cat((
+                self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,        # 3
+                self.robot_base_ang_vel[robot_id] * self.obs_scales.ang_vel,       # 3
+                self.robot_projected_gravity[robot_id],                            # 3
+                self.target_pos, # Pointing from the robot to the target position
+                self.robot_carrier_pos[robot_id],
+                #TODO: a vector from the robot to another robot's position (the frame of reference is the robot)
+                self.robot_high_action_history_buf[robot_id][:, -1]                # 3 command velocities
+            ), dim = -1)
+
 
             # Add noise if configured
             if self.cfg.noise.add_noise:
@@ -959,13 +1006,14 @@ class MultiRobotGo2Env(BaseEnv):
             ## To see if anything is off
 
             # print(f"Robot {robot_id} observation dimensions:")
+            """
             print(f"  Base linear velocity: {self.robot_base_lin_vel[robot_id].shape[1]} dimensions,{self.robot_base_lin_vel[robot_id]}")
             print(f"  Base angular velocity: {self.robot_base_ang_vel[robot_id].shape[1]} dimensions, {self.robot_base_ang_vel[robot_id]}")
             print(f"  Projected gravity: {self.robot_projected_gravity[robot_id].shape[1]} dimensions", f"{self.robot_projected_gravity[robot_id]}")
             print(f"  Commands: {self.robot_commands[robot_id][:, :3].shape[1]} dimensions")
             print(f"  DOF positions: {self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * self.obs_scales.dof_pos).shape[1]} dimensions", f"{self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * self.obs_scales.dof_pos)}")
             print(f"  DOF velocities: {self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel).shape[1]} dimensions", f"{self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel)}")
-
+            """
             # # Add privileged information
             # priv_latent = torch.cat((
             #     self.reindex_feet(self.robot_contact_filt[robot_id].float() - 0.5),  # 4
@@ -974,15 +1022,24 @@ class MultiRobotGo2Env(BaseEnv):
             # ), dim=-1)  # Total: 4+1+4 = 9 dimensions
             
             # # # Final observation: 48 + 9 = 57 dimensions
-            # self.robot_obs_buf[robot_id] = torch.cat([obs_buf, priv_latent], dim=-1) #(No privileged information during testing)
+            self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
 
             # Skip history for now to avoid dimension issues
             if self.cfg.env.history_encoding:
                 # Initialize with current observation repeated
-                self.robot_obs_buf[robot_id] = obs_buf
-                self.robot_obs_history_buf[robot_id] = torch.stack(
-                    [self.robot_obs_buf[robot_id]] * self.cfg.env.history_len, dim=1)
+                # self.robot_low_obs_buf[robot_id] = obs_buf
+                self.robot_low_obs_history_buf[robot_id] = torch.where(
+                    (self.episode_length_buf <= 1)[:, None, None], 
+                    torch.stack([obs_buf] * self.cfg.env.history_len, dim=1),
+                    torch.cat([
+                        self.robot_low_obs_history_buf[robot_id][:, 1:],
+                        obs_buf.unsqueeze(1)
+                    ], dim=1)
+                )
+
+            print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
+            print(f'his_buf: {self.robot_low_obs_buf[robot_id].shape}')
                 
 
             '''There is some issues with the observations I guess'''
@@ -1001,7 +1058,7 @@ class MultiRobotGo2Env(BaseEnv):
     #             self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * 
     #                        self.obs_scales.dof_pos),
     #             self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel),
-    #             self.robot_action_history_buf[robot_id][:, -1]
+    #             self.robot_low_action_history_buf[robot_id][:, -1]
     #         ), dim=-1)
             
     #         # Add noise if configured
@@ -1043,24 +1100,24 @@ class MultiRobotGo2Env(BaseEnv):
             
     #         # Update observation history
     #         if self.cfg.env.history_encoding:
-    #             self.robot_obs_history_buf[robot_id] = torch.where(
+    #             self.robot_low_obs_history_buf[robot_id] = torch.where(
     #                 (self.episode_length_buf <= 1)[:, None, None],
     #                 torch.stack([obs_buf] * self.cfg.env.history_len, dim=1),
     #                 torch.cat([
-    #                     self.robot_obs_history_buf[robot_id][:, 1:],
+    #                     self.robot_low_obs_history_buf[robot_id][:, 1:],
     #                     obs_buf.unsqueeze(1)
     #                 ], dim=1)
     #             )
                 
     #             obs_buf = torch.cat([obs_buf, 
-    #                                 self.robot_obs_history_buf[robot_id].view(
+    #                                 self.robot_low_obs_history_buf[robot_id].view(
     #                                     self.num_envs, -1)], dim=-1)
             
-    #         self.robot_obs_buf[robot_id] = obs_buf
+    #         self.robot_low_obs_buf[robot_id] = obs_buf
 
     def get_observations_for_robot(self, robot_id: int) -> torch.Tensor:
         """Get observations for a specific robot"""
-        return self.robot_obs_buf[robot_id]
+        return self.robot_low_obs_buf[robot_id]
 
     # ================ REWARD & COST FUNCTIONS - COMPLETE ================
     def _prepare_reward_function(self):
@@ -1283,6 +1340,28 @@ class MultiRobotGo2Env(BaseEnv):
             limit_penalties.append(torch.sum(out_of_limits, dim=1))
         
         return torch.mean(torch.stack(limit_penalties), dim=0)
+    
+    def _highrew_time_penalty(self):
+        """Time penalty to incentivise the robot to finish as fast as possible"""
+        return torch.full((self.num_robots_per_env, self.num_envs), -1, dtype=torch.float)
+
+    #TODO: implement the high-level rewards
+    
+    def _highrew_nevigation(self):
+        """+15 if the distance decrease, -5 otherwise"""
+        return
+    
+    def _highrew_success(self):
+        """+1000 if the task complete"""
+        return
+
+    def _highrew_termination(self):
+        """termination penalty"""
+        return
+    
+    def _highrew_direction(self):
+        """Penalize the difference between direction of the 2 robots"""
+        return # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
 
     # ================ COST FUNCTIONS - COMPLETE ================
     def _cost_dof_pos_limits(self):
@@ -1332,8 +1411,8 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_last_dof_vel[robot_id][env_ids] = 0.
             self.robot_last_torques[robot_id][env_ids] = 0.
             self.robot_feet_air_time[robot_id][env_ids] = 0.
-            self.robot_obs_history_buf[robot_id][env_ids, :, :] = 0.
-            self.robot_action_history_buf[robot_id][env_ids, :, :] = 0.
+            self.robot_low_obs_history_buf[robot_id][env_ids, :, :] = 0.
+            self.robot_low_action_history_buf[robot_id][env_ids, :, :] = 0.
             self.robot_contact_buf[robot_id][env_ids, :, :] = 0.
             self.robot_lag_buffer[robot_id][env_ids, :, :] = 0.
             self.robot_phase[robot_id][env_ids, :] = 0.
