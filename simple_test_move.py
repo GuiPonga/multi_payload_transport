@@ -74,7 +74,7 @@ if __name__ == '__main__':
         print(f"  Feet indices: {env.feet_indices_per_robot[robot_id]}")
         print(f"  DOF pos shape: {env.robot_dof_pos[robot_id].shape}")
         print(f"  DOF pos sample: {env.robot_dof_pos[robot_id][0, :3]}")
-        print(f"  Obs buf shape: {env.robot_obs_buf[robot_id].shape}")
+        print(f"  Obs buf shape: {env.robot_low_obs_buf[robot_id].shape}")
     print("="*70 + "\n")
     
     # Load policy (shared by both robots)
@@ -125,7 +125,7 @@ if __name__ == '__main__':
     xy_vel = 0
     
     # OBSERVATION PROCESSING - ADJUSTED FOR 45 DIMENSIONS
-    obs_dim = env.robot_obs_buf[0].shape[1]
+    obs_dim = env.robot_low_obs_buf[0].shape[1]
     print(f"\nOBSERVATION PROCESSING SETUP:")
     print(f"  Total observation dim: {obs_dim}")
     
