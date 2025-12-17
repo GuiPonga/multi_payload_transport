@@ -28,6 +28,7 @@ class MultiRobotGo2Env(BaseEnv):
     - Handles 2 robots per environment (from URDF with payload)
     - Per-robot state extraction and observation computation
     - Separate actions for each robot
+    - Separate rewards for each robot
     - Correct DOF/body indexing based on actual URDF structure
     """
     
@@ -563,9 +564,27 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_contact_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.contact_buf_len, 4, device=self.device)
 
-        #initialize robots rewards and costs buffer dict like obs
+        # Initialize PER-ROBOT reward and cost buffers
         self.robot_rew_buf = {}
         self.robot_cost_buf = {}
+        self.robot_episode_sums = {}
+        self.robot_cost_episode_sums = {}
+        
+        for robot_id in range(self.num_robots_per_env):
+            self.robot_rew_buf[robot_id] = torch.zeros(self.num_envs, device=self.device, requires_grad=False)
+            self.robot_cost_buf[robot_id] = torch.zeros(self.num_envs, len(self.cost_scales), 
+                                                       device=self.device, requires_grad=False)
+            
+            # Initialize episode sums for each robot
+            self.robot_episode_sums[robot_id] = {
+                name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                for name in self.reward_scales.keys()
+            }
+            
+            self.robot_cost_episode_sums[robot_id] = {
+                name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                for name in self.cost_scales.keys()
+            }
         
         # Common buffers
         self.common_step_counter = 0
@@ -763,20 +782,18 @@ class MultiRobotGo2Env(BaseEnv):
         else:
             self.extras["depth"] = None
         
-        # Return observations as dictionary
-        
-        ## Rolling the observation history buffer, keeping the new in the oldest slot
-        """
-        for robot_id in range(self.num_robots_per_env):
-            self.robot_low_obs_history_buf[robot_id] = torch.cat([
-                self.robot_low_obs_history_buf[robot_id][:, 1:].clone(),
-                self.robot_low_obs_buf[robot_id][:, None, :].clone()
-            ], dim=1)   
-        """
+        # Return observations and PER-ROBOT rewards as dictionary
         obs_dict = {robot_id: self.robot_low_obs_buf[robot_id] 
                    for robot_id in range(self.num_robots_per_env)}
         
-        return obs_dict, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras
+        # Return PER-ROBOT rewards and costs
+        rew_dict = {robot_id: self.robot_rew_buf[robot_id] 
+                   for robot_id in range(self.num_robots_per_env)}
+        
+        cost_dict = {robot_id: self.robot_cost_buf[robot_id]
+                    for robot_id in range(self.num_robots_per_env)}
+        
+        return obs_dict, None, rew_dict, cost_dict, self.reset_buf, self.extras
         
 
     def _compute_torques_for_robot(self, robot_id: int) -> torch.Tensor:
@@ -856,8 +873,8 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Check termination and compute rewards
         self.check_termination()
-        self.compute_reward()
-        self.compute_cost()
+        self.compute_reward()  # Now computes per-robot rewards
+        self.compute_cost()    # Now computes per-robot costs
         
         # Reset environments
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
@@ -1119,9 +1136,9 @@ class MultiRobotGo2Env(BaseEnv):
         """Get observations for a specific robot"""
         return self.robot_low_obs_buf[robot_id]
 
-    # ================ REWARD & COST FUNCTIONS - COMPLETE ================
+    # ================ REWARD & COST FUNCTIONS - MODIFIED FOR PER-ROBOT REWARDS ================
     def _prepare_reward_function(self):
-        """Prepare reward functions for multi-robot setup"""
+        """Prepare reward functions for multi-robot setup (per-robot)"""
         # remove zero scales + multiply non-zero ones by dt
         for key in list(self.reward_scales.keys()):
             scale = self.reward_scales[key]
@@ -1146,16 +1163,16 @@ class MultiRobotGo2Env(BaseEnv):
                 self.reward_functions.append(getattr(self, reward_func_name))
             else:
                 print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
-                # Create a dummy function that returns zeros
-                setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
+                # Create a dummy function that returns zeros for each robot
+                setattr(self, reward_func_name, lambda: {0: torch.zeros(self.num_envs, device=self.device), 
+                                                       1: torch.zeros(self.num_envs, device=self.device)})
                 self.reward_names.append(name)
                 self.reward_functions.append(getattr(self, reward_func_name))
 
-        # reward episode sums
-        self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-                            for name in self.reward_scales.keys()}
+        # reward episode sums (already initialized per robot in _init_buffers)
+        
     def _prepare_cost_function(self):
-        """Prepare cost functions for multi-robot setup"""
+        """Prepare cost functions for multi-robot setup (per-robot)"""
         # remove zero scales
         for key in list(self.cost_scales.keys()):
             scale = self.cost_scales[key]
@@ -1178,8 +1195,9 @@ class MultiRobotGo2Env(BaseEnv):
                 print(f"✓ Loaded cost function: {cost_func_name}")
             else:
                 print(f"⚠ Warning: Cost function '{cost_func_name}' not found. Skipping.")
-                # Create a dummy function that returns zeros
-                setattr(self, cost_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
+                # Create a dummy function that returns zeros for each robot
+                setattr(self, cost_func_name, lambda: {0: torch.zeros(self.num_envs, device=self.device), 
+                                                      1: torch.zeros(self.num_envs, device=self.device)})
                 self.cost_names.append(name)
                 self.cost_functions.append(getattr(self, cost_func_name))
                 self.cost_k_values.append(float(scale))
@@ -1197,34 +1215,57 @@ class MultiRobotGo2Env(BaseEnv):
         self.cost_k_values = torch.FloatTensor(self.cost_k_values).view(1,-1).to(self.device)
         self.cost_d_values_tensor = torch.FloatTensor(self.cost_d_values_tensor).view(1,1,-1).to(self.device)
 
-        self.cost_episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-                                for name in self.cost_scales.keys()}
+        # cost episode sums (already initialized per robot in _init_buffers)
 
     def compute_reward(self):
-        """Compute rewards for multi-robot system"""
-        self.rew_buf[:] = 0.
+        """Compute PER-ROBOT rewards for multi-robot system"""
+        # Reset all robot reward buffers
+        for robot_id in range(self.num_robots_per_env):
+            self.robot_rew_buf[robot_id][:] = 0.
+        
+        # Compute each reward component for each robot
         for i in range(len(self.reward_functions)):
             name = self.reward_names[i]
-            rew = self.reward_functions[i]() * self.reward_scales[name]
-            self.rew_buf += rew
-            self.episode_sums[name] += rew
+            # Reward functions now return a dictionary of rewards per robot
+            rew_dict = self.reward_functions[i]()
+            
+            for robot_id in range(self.num_robots_per_env):
+                if robot_id in rew_dict:
+                    robot_rew = rew_dict[robot_id] * self.reward_scales[name]
+                    self.robot_rew_buf[robot_id] += robot_rew
+                    self.robot_episode_sums[robot_id][name] += robot_rew
         
+        # Apply only positive rewards if configured
         if self.cfg.rewards.only_positive_rewards:
-            self.rew_buf[:] = torch.clip(self.rew_buf[:], min=0.)
+            for robot_id in range(self.num_robots_per_env):
+                self.robot_rew_buf[robot_id][:] = torch.clip(self.robot_rew_buf[robot_id][:], min=0.)
         
+        # Handle termination reward
         if "termination" in self.reward_scales:
-            rew = self._reward_termination() * self.reward_scales["termination"]
-            self.rew_buf += rew
-            self.episode_sums["termination"] += rew
+            term_rew_dict = self._reward_termination()
+            for robot_id in range(self.num_robots_per_env):
+                if robot_id in term_rew_dict:
+                    robot_term_rew = term_rew_dict[robot_id] * self.reward_scales["termination"]
+                    self.robot_rew_buf[robot_id] += robot_term_rew
+                    self.robot_episode_sums[robot_id]["termination"] += robot_term_rew
 
     def compute_cost(self):
-        """Compute costs for multi-robot system"""
-        self.cost_buf[:] = 0
+        """Compute PER-ROBOT costs for multi-robot system"""
+        # Reset all robot cost buffers
+        for robot_id in range(self.num_robots_per_env):
+            self.robot_cost_buf[robot_id][:] = 0
+        
+        # Compute each cost component for each robot
         for i in range(len(self.cost_functions)):
             name = self.cost_names[i]
-            cost = self.cost_functions[i]() * self.dt
-            self.cost_buf[:, i] += cost
-            self.cost_episode_sums[name] += cost
+            # Cost functions now return a dictionary of costs per robot
+            cost_dict = self.cost_functions[i]()
+            
+            for robot_id in range(self.num_robots_per_env):
+                if robot_id in cost_dict:
+                    robot_cost = cost_dict[robot_id] * self.dt
+                    self.robot_cost_buf[robot_id][:, i] += robot_cost
+                    self.robot_cost_episode_sums[robot_id][name] += robot_cost
 
     def check_termination(self):
         """Check termination conditions for multi-robot system"""
@@ -1234,83 +1275,83 @@ class MultiRobotGo2Env(BaseEnv):
         self.time_out_buf = self.episode_length_buf > self.max_episode_length
         self.reset_buf |= self.time_out_buf
 
-    # ================ REWARD FUNCTIONS - COMPLETE ================
+    # ================ REWARD FUNCTIONS - MODIFIED FOR PER-ROBOT REWARDS ================
     def _reward_tracking_lin_vel(self):
-        """Track linear velocity commands - average across robots"""
-        lin_vel_errors = []
+        """Track linear velocity commands - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
             lin_vel_error = torch.sum(
                 torch.square(self.robot_commands[robot_id][:, :2] - 
                             self.robot_base_lin_vel[robot_id][:, :2]), dim=1)
-            lin_vel_errors.append(torch.exp(-lin_vel_error / self.cfg.rewards.tracking_sigma))
+            rew_dict[robot_id] = torch.exp(-lin_vel_error / self.cfg.rewards.tracking_sigma)
         
-        return torch.mean(torch.stack(lin_vel_errors), dim=0)
+        return rew_dict
 
     def _reward_tracking_ang_vel(self):
-        """Track angular velocity commands - average across robots"""
-        ang_vel_errors = []
+        """Track angular velocity commands - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
             ang_vel_error = torch.square(
                 self.robot_commands[robot_id][:, 2] - 
                 self.robot_base_ang_vel[robot_id][:, 2])
-            ang_vel_errors.append(torch.exp(-ang_vel_error / self.cfg.rewards.tracking_sigma))
+            rew_dict[robot_id] = torch.exp(-ang_vel_error / self.cfg.rewards.tracking_sigma)
         
-        return torch.mean(torch.stack(ang_vel_errors), dim=0)
+        return rew_dict
 
     def _reward_lin_vel_z(self):
-        """Penalize z-axis base linear velocity - average across robots"""
-        z_vels = []
+        """Penalize z-axis base linear velocity - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            z_vels.append(torch.square(self.robot_base_lin_vel[robot_id][:, 2]))
+            rew_dict[robot_id] = torch.square(self.robot_base_lin_vel[robot_id][:, 2])
         
-        return torch.mean(torch.stack(z_vels), dim=0)
+        return rew_dict
 
     def _reward_ang_vel_xy(self):
-        """Penalize xy-axes base angular velocity - average across robots"""
-        ang_vels = []
+        """Penalize xy-axes base angular velocity - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            ang_vels.append(torch.sum(
-                torch.square(self.robot_base_ang_vel[robot_id][:, :2]), dim=1))
+            rew_dict[robot_id] = torch.sum(
+                torch.square(self.robot_base_ang_vel[robot_id][:, :2]), dim=1)
         
-        return torch.mean(torch.stack(ang_vels), dim=0)
+        return rew_dict
 
     def _reward_orientation(self):
-        """Penalize non-flat base orientation - average across robots"""
-        orientations = []
+        """Penalize non-flat base orientation - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            orientations.append(torch.sum(
-                torch.square(self.robot_projected_gravity[robot_id][:, :2]), dim=1))
+            rew_dict[robot_id] = torch.sum(
+                torch.square(self.robot_projected_gravity[robot_id][:, :2]), dim=1)
         
-        return torch.mean(torch.stack(orientations), dim=0)
+        return rew_dict
 
     def _reward_torques(self):
-        """Penalize high torques - average across robots"""
-        torque_penalties = []
+        """Penalize high torques - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            torque_penalties.append(torch.sum(torch.square(self.robot_torques[robot_id]), dim=1))
+            rew_dict[robot_id] = torch.sum(torch.square(self.robot_torques[robot_id]), dim=1)
         
-        return torch.mean(torch.stack(torque_penalties), dim=0)
+        return rew_dict
 
     def _reward_dof_vel(self):
-        """Penalize high joint velocities - average across robots"""
-        dof_vel_penalties = []
+        """Penalize high joint velocities - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            dof_vel_penalties.append(torch.sum(torch.square(self.robot_dof_vel[robot_id]), dim=1))
+            rew_dict[robot_id] = torch.sum(torch.square(self.robot_dof_vel[robot_id]), dim=1)
         
-        return torch.mean(torch.stack(dof_vel_penalties), dim=0)
+        return rew_dict
 
     def _reward_action_rate(self):
-        """Penalize rapid action changes - average across robots"""
-        action_rates = []
+        """Penalize rapid action changes - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            action_rates.append(torch.sum(
-                torch.square(self.robot_last_actions[robot_id] - self.robot_actions[robot_id]), dim=1))
+            rew_dict[robot_id] = torch.sum(
+                torch.square(self.robot_last_actions[robot_id] - self.robot_actions[robot_id]), dim=1)
         
-        return torch.mean(torch.stack(action_rates), dim=0)
+        return rew_dict
 
     def _reward_feet_air_time(self):
-        """Reward coordinated foot timing - average across robots"""
-        air_time_rewards = []
+        """Reward coordinated foot timing - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
             contact = self.contact_forces[:, self.feet_indices_per_robot[robot_id], 2] > 1.
             contact_filt = torch.logical_or(contact, self.robot_last_contacts[robot_id])
@@ -1323,72 +1364,99 @@ class MultiRobotGo2Env(BaseEnv):
                 (self.robot_feet_air_time[robot_id] - 0.5) * first_contact, dim=1)
             rew_airTime *= torch.norm(self.robot_commands[robot_id][:, :2], dim=1) > 0.1
             self.robot_feet_air_time[robot_id] *= ~contact_filt
-            air_time_rewards.append(rew_airTime)
+            rew_dict[robot_id] = rew_airTime
         
-        return torch.mean(torch.stack(air_time_rewards), dim=0)
+        return rew_dict
 
     def _reward_termination(self):
-        """Terminal reward/penalty"""
-        return self.reset_buf * ~self.time_out_buf
+        """Terminal reward/penalty - separate rewards for each robot"""
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = self.reset_buf * ~self.time_out_buf
+        
+        return rew_dict
 
     def _reward_dof_pos_limits(self):
-        """Penalize dof positions too close to the limit - average across robots"""
-        limit_penalties = []
+        """Penalize dof positions too close to the limit - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
             out_of_limits = -(self.robot_dof_pos[robot_id] - self.dof_pos_limits[:, 0]).clip(max=0.)
             out_of_limits += (self.robot_dof_pos[robot_id] - self.dof_pos_limits[:, 1]).clip(min=0.)
-            limit_penalties.append(torch.sum(out_of_limits, dim=1))
+            rew_dict[robot_id] = torch.sum(out_of_limits, dim=1)
         
-        return torch.mean(torch.stack(limit_penalties), dim=0)
+        return rew_dict
     
     def _highrew_time_penalty(self):
         """Time penalty to incentivise the robot to finish as fast as possible"""
-        return torch.full((self.num_robots_per_env, self.num_envs), -1, dtype=torch.float)
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = torch.full((self.num_envs,), -1, dtype=torch.float, device=self.device)
+        
+        return rew_dict
 
     #TODO: implement the high-level rewards
     
     def _highrew_nevigation(self):
         """+15 if the distance decrease, -5 otherwise"""
-        return
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = torch.zeros(self.num_envs, device=self.device)
+        return rew_dict
     
     def _highrew_success(self):
         """+1000 if the task complete"""
-        return
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = torch.zeros(self.num_envs, device=self.device)
+        return rew_dict
 
     def _highrew_termination(self):
         """termination penalty"""
-        return
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = torch.zeros(self.num_envs, device=self.device)
+        return rew_dict
     
     def _highrew_direction(self):
         """Penalize the difference between direction of the 2 robots"""
-        return # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
+        rew_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            rew_dict[robot_id] = torch.zeros(self.num_envs, device=self.device)
+        return rew_dict
 
-    # ================ COST FUNCTIONS - COMPLETE ================
+    # ================ COST FUNCTIONS - MODIFIED FOR PER-ROBOT COSTS ================
     def _cost_dof_pos_limits(self):
-        """Cost for joint position limits - average across robots"""
-        limit_costs = []
+        """Cost for joint position limits - separate costs for each robot"""
+        cost_dict = {}
         for robot_id in range(self.num_robots_per_env):
             out_of_limits = -(self.robot_dof_pos[robot_id] - self.dof_pos_limits[:, 0]).clip(max=0.)
             out_of_limits += (self.robot_dof_pos[robot_id] - self.dof_pos_limits[:, 1]).clip(min=0.)
-            limit_costs.append(torch.sum(out_of_limits, dim=1))
+            cost_dict[robot_id] = torch.sum(out_of_limits, dim=1)
         
-        return torch.mean(torch.stack(limit_costs), dim=0)
+        return cost_dict
 
     def _cost_torque_limits(self):
-        """Cost for torque limits - average across robots"""
-        torque_costs = []
+        """Cost for torque limits - separate costs for each robot"""
+        cost_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            torque_costs.append(torch.sum(
+            cost_dict[robot_id] = torch.sum(
                 (torch.abs(self.robot_torques[robot_id]) - 
-                 self.torque_limits * self.cfg.rewards.soft_torque_limit).clip(min=0.), dim=1))
+                 self.torque_limits * self.cfg.rewards.soft_torque_limit).clip(min=0.), dim=1)
         
-        return torch.mean(torch.stack(torque_costs), dim=0)
+        return cost_dict
 
     def _cost_collision(self):
-        """Cost for collisions - use combined contact forces"""
-        return torch.sum(1.*(torch.norm(self.contact_forces[:, self.penalised_contact_indices, :], dim=-1) > 0.1), dim=1)
+        """Cost for collisions - shared cost between robots (same contact forces)"""
+        # Shared collision cost - affects both robots equally
+        shared_cost = torch.sum(1.*(torch.norm(self.contact_forces[:, self.penalised_contact_indices, :], dim=-1) > 0.1), dim=1)
+        
+        cost_dict = {}
+        for robot_id in range(self.num_robots_per_env):
+            cost_dict[robot_id] = shared_cost.clone()
+        
+        return cost_dict
 
-    # ================ RESET FUNCTIONS - COMPLETE ================
+    # ================ RESET FUNCTIONS - UPDATED FOR PER-ROBOT REWARDS ================
     def reset_idx(self, env_ids):
         """Reset specified environments"""
         if len(env_ids) == 0:
@@ -1417,22 +1485,36 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_lag_buffer[robot_id][env_ids, :, :] = 0.
             self.robot_phase[robot_id][env_ids, :] = 0.
             self.robot_phase_time[robot_id][env_ids, :] = 0.
+            
+            # Reset per-robot reward and cost buffers
+            self.robot_rew_buf[robot_id][env_ids] = 0.
+            self.robot_cost_buf[robot_id][env_ids] = 0.
+            
+            # Reset per-robot episode sums
+            for key in self.robot_episode_sums[robot_id].keys():
+                self.robot_episode_sums[robot_id][key][env_ids] = 0.
+            
+            for key in self.robot_cost_episode_sums[robot_id].keys():
+                self.robot_cost_episode_sums[robot_id][key][env_ids] = 0.
         
         # reset common buffers
         self.episode_length_buf[env_ids] = 0
         self.reset_buf[env_ids] = 1
         
-        # fill extras
+        # fill extras with per-robot statistics
         self.extras["episode"] = {}
-        for key in self.episode_sums.keys():
-            self.extras["episode"]['rew_' + key] = torch.mean(
-                self.episode_sums[key][env_ids]) / self.max_episode_length_s
-            self.episode_sums[key][env_ids] = 0.
         
-        for key in self.cost_episode_sums.keys():
-            self.extras["episode"]['cost_' + key] = torch.mean(
-                self.cost_episode_sums[key][env_ids]) / self.max_episode_length_s
-            self.cost_episode_sums[key][env_ids] = 0.
+        # Add per-robot reward statistics
+        for robot_id in range(self.num_robots_per_env):
+            for key in self.robot_episode_sums[robot_id].keys():
+                self.extras["episode"][f'robot{robot_id}_rew_{key}'] = torch.mean(
+                    self.robot_episode_sums[robot_id][key][env_ids]) / self.max_episode_length_s
+        
+        # Add per-robot cost statistics
+        for robot_id in range(self.num_robots_per_env):
+            for key in self.robot_cost_episode_sums[robot_id].keys():
+                self.extras["episode"][f'robot{robot_id}_cost_{key}'] = torch.mean(
+                    self.robot_cost_episode_sums[robot_id][key][env_ids]) / self.max_episode_length_s
         
         if self.cfg.terrain.curriculum:
             self.extras["episode"]["terrain_level"] = torch.mean(self.terrain_levels.float())
@@ -1653,7 +1735,9 @@ class MultiRobotGo2Env(BaseEnv):
 
     def _update_command_curriculum(self, env_ids):
         """Update command curriculum for multi-robot"""
-        if torch.mean(self.episode_sums["tracking_lin_vel"][env_ids]) / self.max_episode_length > 0.8 * self.reward_scales["tracking_lin_vel"]:
+        # Use robot 0's tracking performance for curriculum
+        robot0_tracking = torch.mean(self.robot_episode_sums[0]["tracking_lin_vel"][env_ids]) / self.max_episode_length
+        if robot0_tracking > 0.8 * self.reward_scales["tracking_lin_vel"]:
             self.command_ranges["lin_vel_x"][0] = np.clip(self.command_ranges["lin_vel_x"][0] - 0.1, 
                                                          -self.cfg.commands.max_backward_curriculum, 0.)
             self.command_ranges["lin_vel_x"][1] = np.clip(self.command_ranges["lin_vel_x"][1] + 0.1, 
@@ -1774,17 +1858,14 @@ class MultiRobotGo2Env(BaseEnv):
         self.height_samples = torch.tensor(self.terrain.heightsamples).view(self.terrain.tot_rows, self.terrain.tot_cols).to(self.device)
 
     # ================ ADDITIONAL REWARD/COST FUNCTIONS ================
-    # Add any additional reward/cost functions from single-robot environment here
-    # following the same multi-robot averaging pattern
-
     def _reward_base_height(self):
-        """Penalize base height away from target - average across robots"""
-        base_heights = []
+        """Penalize base height away from target - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
             base_height = self._get_base_heights_for_robot(robot_id)
-            base_heights.append(torch.square(base_height - self.cfg.rewards.base_height_target))
+            rew_dict[robot_id] = torch.square(base_height - self.cfg.rewards.base_height_target)
         
-        return torch.mean(torch.stack(base_heights), dim=0)
+        return rew_dict
 
     def _get_base_heights_for_robot(self, robot_id):
         """Get base height for a specific robot relative to terrain"""
@@ -1795,12 +1876,21 @@ class MultiRobotGo2Env(BaseEnv):
         return self.robot_base_pos[robot_id][:, 2]
 
     def _reward_powers(self):
-        """Penalize power consumption - average across robots"""
-        powers = []
+        """Penalize power consumption - separate rewards for each robot"""
+        rew_dict = {}
         for robot_id in range(self.num_robots_per_env):
-            powers.append(torch.sum(torch.abs(self.robot_torques[robot_id]) * 
-                                  torch.abs(self.robot_dof_vel[robot_id]), dim=1))
+            rew_dict[robot_id] = torch.sum(torch.abs(self.robot_torques[robot_id]) * 
+                                          torch.abs(self.robot_dof_vel[robot_id]), dim=1)
         
-        return torch.mean(torch.stack(powers), dim=0)
+        return rew_dict
 
-    # Add more reward/cost functions as needed from single-robot environment...
+    # ================ GETTERS FOR COMPATIBILITY ================
+    @property
+    def rew_buf(self):
+        """Legacy property - returns robot 0's rewards for compatibility"""
+        return self.robot_rew_buf[0]
+    
+    @property 
+    def cost_buf(self):
+        """Legacy property - returns robot 0's costs for compatibility"""
+        return self.robot_cost_buf[0]
