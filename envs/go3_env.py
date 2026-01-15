@@ -126,9 +126,9 @@ class MultiRobotGo2Env(BaseEnv):
         asset_options.armature = self.cfg.asset.armature
         asset_options.thickness = self.cfg.asset.thickness
         asset_options.disable_gravity = self.cfg.asset.disable_gravity
-        
+
         robot_asset = self.gym.load_asset(self.sim, asset_root, asset_file, asset_options)
-        
+
         # Get asset metadata
         self.num_dof = self.gym.get_asset_dof_count(robot_asset)
         self.num_bodies = self.gym.get_asset_rigid_body_count(robot_asset)
@@ -144,12 +144,11 @@ class MultiRobotGo2Env(BaseEnv):
         print(f"\nMulti-robot asset loaded:")
         print(f"  Total DOFs: {self.num_dof}")
         print(f"  DOF names: {self.dof_names}")
-        print(f"  Total rigid bodies: {self.num_bodies}")
+        print(f"  Total rigid bodies: {len(body_names)}")
         print(f"  Rigid body names: {body_names}")
         
         self.num_dofs = len(self.dof_names)
         self.num_bodies = len(body_names)
-        
         # Attach force sensors to all feet (both robots)
         for robot_id in range(self.num_robots_per_env):
             for foot_name in self.foot_names[robot_id]:
@@ -406,7 +405,6 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Wrap in PyTorch tensors
         self.root_states = gymtorch.wrap_tensor(actor_root_state)
-        #self.base_quat = self.root_states[:, 3:7]
         self.root_quat = self.root_states[:, 3:7]
         
         self.dof_state = gymtorch.wrap_tensor(dof_state_tensor)
@@ -430,7 +428,7 @@ class MultiRobotGo2Env(BaseEnv):
 
         # Target Position
         self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device) #TODO: Change to actual command
-        self.target_pos = quat_rotate_inverse(
+        self.target_pos_root = quat_rotate_inverse(
                 self.root_quat, self.command_target_world - self.root_states[:, 0:3]) #Apply quaternion
         
         # ================ PER-ROBOT STATE BUFFERS ================
@@ -458,7 +456,13 @@ class MultiRobotGo2Env(BaseEnv):
         self.robot_commands = {}
 
         self.robot_carrier_pos = {}
+        self.robot_partner_pos = {}
 
+        ## For target pos in robot frame
+        self.target_pos_robot = {}
+        for robot_id in range(self.num_robots_per_env):
+            self.target_pos_robot[robot_id] = torch.zeros(self.num_envs, 3, device=self.device)
+            self.robot_partner_pos[robot_id] = torch.zeros(self.num_envs, 3, device=self.device)
         
         # Domain randomization buffers (per robot)
         self.robot_motor_strength = {}
@@ -538,6 +542,7 @@ class MultiRobotGo2Env(BaseEnv):
         # Observation buffers (per robot)
         self.robot_low_obs_buf = {}
         self.robot_low_obs_history_buf = {}
+        
         self.robot_low_action_history_buf = {}
         self.robot_contact_buf = {}
 
@@ -547,18 +552,22 @@ class MultiRobotGo2Env(BaseEnv):
         
         
         for robot_id in range(self.num_robots_per_env):
-            obs_size = self.cfg.env.n_proprio
+            obs_size = self.cfg.env.n_proprio  ## set to 45
             high_obs_size = 6 # 3D vectors pointed to the target and carrier
-            self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, obs_size, device=self.device)
+            self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, 45, device=self.device)
             self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, high_obs_size, device=self.device)
             
             if self.cfg.env.history_encoding:
                 self.robot_low_obs_history_buf[robot_id] = torch.zeros(
-                    self.num_envs, self.cfg.env.history_len, obs_size,
+                    self.num_envs, self.cfg.env.history_len, 45,
                     device=self.device)
+                
             
             self.robot_low_action_history_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.history_len, 12, device=self.device)
+            
+            self.robot_high_action_history_buf[robot_id] = torch.zeros(
+                self.num_envs, self.cfg.env.history_len, 3, device=self.device)
             
             self.robot_contact_buf[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.env.contact_buf_len, 4, device=self.device)
@@ -848,7 +857,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.common_step_counter += 1
 
         # Update target position
-        self.target_pos = quat_rotate_inverse(
+        self.target_pos_root = quat_rotate_inverse(
                 self.root_quat, self.command_target_world - self.root_states[:, 0:3])
         
         # Update per-robot states
@@ -891,7 +900,7 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_base_quat[robot_id] = base_state[:, 3:7]
             self.robot_base_pos[robot_id] = base_state[:, :3]
             
-            # Get world-frame velocities
+            # Get world-frame velocities for each robots based on the state of base body
             base_lin_vel_world = base_state[:, 7:10]
             base_ang_vel_world = base_state[:, 10:13]
             
@@ -903,8 +912,19 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_projected_gravity[robot_id] = quat_rotate_inverse(
                 self.robot_base_quat[robot_id], self.gravity_vec)
             
+            ## This tells me where the payload is relative to the robot
             self.robot_carrier_pos[robot_id] = quat_rotate_inverse(
                 self.robot_base_quat[robot_id], self.root_states[:, 0:3] - self.robot_base_pos[robot_id])
+
+            ## Target position in robot frame
+            self.target_pos_robot[robot_id] = quat_rotate_inverse(
+                self.robot_base_quat[robot_id], self.command_target_world - self.robot_base_pos[robot_id])
+            
+            # Neighbour robot position in robot frame
+            partner_id = 1 - robot_id  # Since we for now have just 2 robots
+            self.robot_partner_pos[robot_id] = quat_rotate_inverse(
+                self.robot_base_quat[robot_id], 
+                self.robot_base_pos[partner_id] - self.robot_base_pos[robot_id])
             
             # Update feet states
             feet_indices = self.feet_indices_per_robot[robot_id]
@@ -959,13 +979,16 @@ class MultiRobotGo2Env(BaseEnv):
     def compute_observations(self):
         """Compute observations for each robot independently 
         Privileged information are removed for testing purposes
-        
         """
         
         for robot_id in range(self.num_robots_per_env):
-            # Build basic observation without history
+        
+            ## The dimension mentioned here are correct for each parts
+            ## But since the observation buf for policy input had 45 dim requirement instead of 48, we have to remove 3 somewhere
+            ## without base linear velocity the actions were able to be generated from the policy and seemed relatively stable (not so much but still the robot moved to some extent)   
+            #  
             obs_buf = torch.cat((
-                self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,        # 3
+                # self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,        # 3
                 self.robot_base_ang_vel[robot_id] * self.obs_scales.ang_vel,       # 3
                 self.robot_projected_gravity[robot_id],                            # 3
                 self.robot_commands[robot_id][:, :3] * self.commands_scale,        # 3
@@ -975,13 +998,20 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_low_action_history_buf[robot_id][:, -1]                     # 12
             ), dim=-1)
 
+            print('obs_buf shape before obs history addition:', obs_buf.shape) 
+            
+
             high_obs_buf = torch.cat((
                 self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,        # 3
                 self.robot_base_ang_vel[robot_id] * self.obs_scales.ang_vel,       # 3
                 self.robot_projected_gravity[robot_id],                            # 3
-                self.target_pos, # Pointing from the robot to the target position
+                self.target_pos_robot[robot_id], # Pointing from the robot to the target position
                 self.robot_carrier_pos[robot_id],
+
                 #TODO: a vector from the robot to another robot's position (the frame of reference is the robot)
+                self.robot_partner_pos[robot_id], # Pointing from the robot to the other robot position
+
+                ## TODO: How to add history to this buffer? After steps?
                 self.robot_high_action_history_buf[robot_id][:, -1]                # 3 command velocities
             ), dim = -1)
 
@@ -1021,8 +1051,6 @@ class MultiRobotGo2Env(BaseEnv):
             #     self.mass_params_tensor,     # 4
             # ), dim=-1)  # Total: 4+1+4 = 9 dimensions
             
-            # # # Final observation: 48 + 9 = 57 dimensions
-            self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
 
             # Skip history for now to avoid dimension issues
@@ -1038,86 +1066,28 @@ class MultiRobotGo2Env(BaseEnv):
                     ], dim=1)
                 )
 
+            # Final observation
+            self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
+
+
             print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
             print(f'his_buf: {self.robot_low_obs_buf[robot_id].shape}')
                 
 
-            '''There is some issues with the observations I guess'''
-            ## Debug Observations
 
-    # def compute_observations(self):
-    #     """Compute observations for each robot independently"""
-        
-    #     for robot_id in range(self.num_robots_per_env):
-    #         # Build observation (same structure as single-robot Go2Env)
-    #         obs_buf = torch.cat((
-    #             self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,
-    #             self.robot_base_ang_vel[robot_id] * self.obs_scales.ang_vel,
-    #             self.robot_projected_gravity[robot_id],
-    #             self.robot_commands[robot_id][:, :3] * self.commands_scale,
-    #             self.reindex((self.robot_dof_pos[robot_id] - self.default_dof_pos) * 
-    #                        self.obs_scales.dof_pos),
-    #             self.reindex(self.robot_dof_vel[robot_id] * self.obs_scales.dof_vel),
-    #             self.robot_low_action_history_buf[robot_id][:, -1]
-    #         ), dim=-1)
-            
-    #         # Add noise if configured
-    #         if self.cfg.noise.add_noise:
-    #             noise_scales = self.cfg.noise.noise_scales
-    #             noise_level = self.cfg.noise.noise_level
-    #             noise_vec = torch.cat((
-    #                 torch.zeros(3),
-    #                 torch.ones(3) * noise_scales.ang_vel * noise_level,
-    #                 torch.ones(3) * noise_scales.gravity * noise_level,
-    #                 torch.zeros(3),
-    #                 torch.ones(12) * noise_scales.dof_pos * noise_level * self.obs_scales.dof_pos,
-    #                 torch.ones(12) * noise_scales.dof_vel * noise_level * self.obs_scales.dof_vel,
-    #                 torch.zeros(12)
-    #             ), dim=0).to(self.device)
-                
-    #             obs_buf += (2 * torch.rand_like(obs_buf) - 1) * noise_vec
-            
-    #         # Add privileged information (terrain heights, domain rand params)
-    #         priv_latent = torch.cat((
-    #             self.reindex_feet(self.robot_contact_filt[robot_id].float() - 0.5),
-    #             self.randomized_lag_tensor,
-    #             self.mass_params_tensor,
-    #             self.friction_coeffs_tensor,
-    #             self.restitution_coeffs_tensor,
-    #             self.robot_motor_strength[robot_id],
-    #             self.robot_kp_factor[robot_id],
-    #             self.robot_kd_factor[robot_id]
-    #         ), dim=-1)
-            
-    #         # Add terrain heights if enabled
-    #         if self.cfg.terrain.measure_heights:
-    #             heights = torch.clip(
-    #                 self.robot_base_pos[robot_id][:, 2].unsqueeze(1) - 0.5 - self.measured_heights,
-    #                 -1, 1.) * self.obs_scales.height_measurements
-    #             obs_buf = torch.cat([obs_buf, heights, priv_latent], dim=-1)
-    #         else:
-    #             obs_buf = torch.cat([obs_buf, priv_latent], dim=-1)
-            
-    #         # Update observation history
-    #         if self.cfg.env.history_encoding:
-    #             self.robot_low_obs_history_buf[robot_id] = torch.where(
-    #                 (self.episode_length_buf <= 1)[:, None, None],
-    #                 torch.stack([obs_buf] * self.cfg.env.history_len, dim=1),
-    #                 torch.cat([
-    #                     self.robot_low_obs_history_buf[robot_id][:, 1:],
-    #                     obs_buf.unsqueeze(1)
-    #                 ], dim=1)
-    #             )
-                
-    #             obs_buf = torch.cat([obs_buf, 
-    #                                 self.robot_low_obs_history_buf[robot_id].view(
-    #                                     self.num_envs, -1)], dim=-1)
-            
-    #         self.robot_low_obs_buf[robot_id] = obs_buf
 
     def get_observations_for_robot(self, robot_id: int) -> torch.Tensor:
         """Get observations for a specific robot"""
-        return self.robot_low_obs_buf[robot_id]
+        # return self.robot_low_obs_buf[robot_id]
+
+        obs_full = self.robot_low_obs_buf[robot_id]  # [10, 495]
+    
+        # Split
+        obs_current = obs_full[:, :45]  # Current
+        obs_hist_flat = obs_full[:, 45:]  # Flattened history
+        obs_hist_3d = obs_hist_flat.view(-1, 10, 45)  # Reshape
+        
+        return obs_current, obs_hist_3d
 
     # ================ REWARD & COST FUNCTIONS - COMPLETE ================
     def _prepare_reward_function(self):
@@ -1412,7 +1382,10 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_last_torques[robot_id][env_ids] = 0.
             self.robot_feet_air_time[robot_id][env_ids] = 0.
             self.robot_low_obs_history_buf[robot_id][env_ids, :, :] = 0.
+            
             self.robot_low_action_history_buf[robot_id][env_ids, :, :] = 0.
+            self.robot_high_action_history_buf[robot_id][env_ids, :, :] = 0.
+
             self.robot_contact_buf[robot_id][env_ids, :, :] = 0.
             self.robot_lag_buffer[robot_id][env_ids, :, :] = 0.
             self.robot_phase[robot_id][env_ids, :] = 0.
@@ -1663,10 +1636,10 @@ class MultiRobotGo2Env(BaseEnv):
             self.command_ranges["lin_vel_y"][1] = np.clip(self.command_ranges["lin_vel_y"][1] + 0.1, 
                                                          0., self.cfg.commands.max_lat_curriculum)
 
-    # ================ UTILITY FUNCTIONS - COMPLETE ================
-    def reindex(self, tensor):
-        """Reindex for sim2real (Isaac Gym -> Go2 SDK order)"""
-        return tensor[:, [3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8]]
+    # ================ UTILITY FUNCTIONS ================
+    def reindex(self,tensor):
+        #sim2real purpose
+        return tensor[:,[3,4,5,0,1,2,9,10,11,6,7,8]]
     
     def reindex_feet(self, tensor):
         """Reindex feet (FR, FL, RR, RL -> FL, FR, RL, RR)"""
