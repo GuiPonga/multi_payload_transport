@@ -553,7 +553,7 @@ class MultiRobotGo2Env(BaseEnv):
         
         for robot_id in range(self.num_robots_per_env):
             obs_size = self.cfg.env.n_proprio  ## set to 45
-            high_obs_size = 6 # 3D vectors pointed to the target and carrier
+            high_obs_size = 21  # Example size for high-level obs
             self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, 45, device=self.device)
             self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, high_obs_size, device=self.device)
             
@@ -1015,6 +1015,8 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_high_action_history_buf[robot_id][:, -1]                # 3 command velocities
             ), dim = -1)
 
+            print(f"Robot {robot_id} high observation dimensions:", high_obs_buf.shape)
+
 
             # Add noise if configured
             if self.cfg.noise.add_noise:
@@ -1068,7 +1070,7 @@ class MultiRobotGo2Env(BaseEnv):
 
             # Final observation
             self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
-
+            self.robot_high_obs_buf[robot_id] = high_obs_buf
 
             print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
             print(f'his_buf: {self.robot_low_obs_buf[robot_id].shape}')
@@ -1086,8 +1088,13 @@ class MultiRobotGo2Env(BaseEnv):
         obs_current = obs_full[:, :45]  # Current
         obs_hist_flat = obs_full[:, 45:]  # Flattened history
         obs_hist_3d = obs_hist_flat.view(-1, 10, 45)  # Reshape
+
+
+        ## High obs
+        high_obs_full = self.robot_high_obs_buf[robot_id]  
+
         
-        return obs_current, obs_hist_3d
+        return obs_current, obs_hist_3d, high_obs_full
 
     # ================ REWARD & COST FUNCTIONS - COMPLETE ================
     def _prepare_reward_function(self):
