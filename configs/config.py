@@ -98,7 +98,8 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 4096
+        num_envs = 192 # 4992 # total number of robots
+        num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
         This could represent, for example, 187 distance measurements in a scan of the environment.
@@ -115,7 +116,7 @@ class Go2Config(BaseConfig):
         '''
         Explanation: Defines the number of proprioceptive observations (sensory data from the robot’s internal state, like joint angles or velocities.
         '''
-        n_proprio = 45 + 3
+        n_proprio = 45 #+ 3
         '''
         Explanation: Specifies the length of the observation history, 
         meaning the robot considers the past $history_len$ time steps of proprioceptive data. This helps capture temporal patterns, like motion trends.
@@ -319,8 +320,7 @@ class Go2Config(BaseConfig):
         实际会使用 format() 方法将 {ROOT_DIR} 替换为实际的根目录路径（ROOT_DIR 是预先定义的全局变量，如项目根目录）
         作用：动态生成绝对路径，避免硬编码，使代码在不同机器上可移植。
         '''
-        # file = '{ROOT_DIR}/resources/go2/urdf/go2.urdf'
-        file = '{ROOT_DIR}/resources/go2/urdf/go2_payload2.urdf'
+        file = '{ROOT_DIR}/assets/urdf/go2_payload2.urdf'
         
         '''
         Names the foot links in the URDF as "foot", used for detecting ground contacts.
@@ -361,7 +361,7 @@ class Go2Config(BaseConfig):
         
         # other default parameters
         disable_gravity = False
-        collapse_fixed_joints = True  # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
+        collapse_fixed_joints = False  # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
         fix_base_link = False  # fixe the base of the robot
         default_dof_drive_mode = 3  # see GymDofDriveModeFlags (0 is none, 1 is pos tgt, 2 is vel tgt, 3 effort)
         replace_cylinder_with_capsule = True  # replace collision cylinders with capsules, leads to faster/more stable simulation
