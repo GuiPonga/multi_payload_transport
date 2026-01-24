@@ -411,7 +411,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.rigid_body_states = gymtorch.wrap_tensor(rigid_body_state_tensor).view(
             self.num_envs, -1, 13)
         self.contact_forces = gymtorch.wrap_tensor(net_contact_forces).view(
-            self.num_envs, -1, 3)
+            self.num_envs, -1, 3)  ## Shape [num_envs, num_bodies, 3]
         
         # Force sensors: 4 feet * 2 robots = 8 sensors
         self.force_sensor_tensor = gymtorch.wrap_tensor(force_sensor_tensor).view(
@@ -430,6 +430,10 @@ class MultiRobotGo2Env(BaseEnv):
         self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device) #TODO: Change to actual command
         self.target_pos_root = quat_rotate_inverse(
                 self.root_quat, self.command_target_world - self.root_states[:, 0:3]) #Apply quaternion
+
+        ## Something for distance tracking (like in terms of payload positions to the goal positions)
+        self.last_payload_dist = torch.zeros(self.num_envs, device=self.device)
+        self.distance_initialized = False ## To indicate in the rewards computation that distance needs to be initialized first before compiting the rewwards
         
         # ================ PER-ROBOT STATE BUFFERS ================
         self.robot_base_states = {}
@@ -534,7 +538,7 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_kd_factor[robot_id] = ((kd_str_rng[1] - kd_str_rng[0]) * 
                 torch.rand(self.num_envs, 12, dtype=torch.float, device=self.device) + kd_str_rng[0])
             
-            # Lag buffer
+            # Lag buffer:  This is used to store previous actions for simulating lag
             self.robot_lag_buffer[robot_id] = torch.zeros(
                 self.num_envs, self.cfg.domain_rand.lag_timesteps, 12,
                 device=self.device, requires_grad=False)
@@ -560,6 +564,10 @@ class MultiRobotGo2Env(BaseEnv):
             if self.cfg.env.history_encoding:
                 self.robot_low_obs_history_buf[robot_id] = torch.zeros(
                     self.num_envs, self.cfg.env.history_len, 45,
+                    device=self.device)
+                
+                self.robot_high_obs_history_buf[robot_id] = torch.zeros(
+                    self.num_envs, self.cfg.env.history_len, 21,
                     device=self.device)
                 
             
@@ -705,7 +713,7 @@ class MultiRobotGo2Env(BaseEnv):
         points[:, :, 1] = grid_y.flatten()
         return points
 
-    # ================ CORE SIMULATION FUNCTIONS - COMPLETE ================
+    # ================ CORE SIMULATION FUNCTIONS ================
     def step(self, actions_dict: dict):
         """Step the environment with actions for each robot"""
         
@@ -801,6 +809,7 @@ class MultiRobotGo2Env(BaseEnv):
         actions_scaled[:, [0, 3, 6, 9]] *= self.cfg.control.hip_scale_reduction
         
         # Apply lag if enabled
+        ## Caution:if this is implemented then rewards and obs need to be adjusted accordingly
         if self.cfg.domain_rand.randomize_lag_timesteps:
             self.robot_lag_buffer[robot_id] = torch.cat([
                 self.robot_lag_buffer[robot_id][:, 1:, :].clone(),
@@ -1068,13 +1077,22 @@ class MultiRobotGo2Env(BaseEnv):
                     ], dim=1)
                 )
 
+                self.robot_high_obs_history_buf[robot_id] = torch.where(
+                    (self.episode_length_buf <= 1)[:, None, None], 
+                    torch.stack([high_obs_buf] * self.cfg.env.history_len, dim=1),
+                    torch.cat([
+                        self.robot_high_obs_history_buf[robot_id][:, 1:],
+                        high_obs_buf.unsqueeze(1)
+                    ], dim=1)
+                )
+
             # Final observation
             self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
-            self.robot_high_obs_buf[robot_id] = high_obs_buf
+            self.robot_high_obs_buf[robot_id] = torch.cat([high_obs_buf, self.robot_high_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
             print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
             print(f'his_buf: {self.robot_low_obs_buf[robot_id].shape}')
-                
+            
 
 
 
@@ -1096,122 +1114,8 @@ class MultiRobotGo2Env(BaseEnv):
         
         return obs_current, obs_hist_3d, high_obs_full
 
-    # ================ REWARD & COST FUNCTIONS - COMPLETE ================
-    def _prepare_reward_function(self):
-        """Prepare reward functions for multi-robot setup"""
-        # remove zero scales + multiply non-zero ones by dt
-        for key in list(self.reward_scales.keys()):
-            scale = self.reward_scales[key]
-            if scale == 0:
-                self.reward_scales.pop(key) 
-            else:
-                self.reward_scales[key] *= self.dt
-        
-        # prepare list of functions
-        self.reward_functions = []
-        self.reward_names = []
-        
-        for name, scale in self.reward_scales.items():
-            if name == "termination":
-                continue
-            
-            reward_func_name = '_reward_' + name
-            
-            # Check if the reward function exists
-            if hasattr(self, reward_func_name):
-                self.reward_names.append(name)
-                self.reward_functions.append(getattr(self, reward_func_name))
-            else:
-                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
-                # Create a dummy function that returns zeros
-                setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
-                self.reward_names.append(name)
-                self.reward_functions.append(getattr(self, reward_func_name))
 
-        # reward episode sums
-        self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-                            for name in self.reward_scales.keys()}
-    def _prepare_cost_function(self):
-        """Prepare cost functions for multi-robot setup"""
-        # remove zero scales
-        for key in list(self.cost_scales.keys()):
-            scale = self.cost_scales[key]
-            if scale == 0:
-                self.cost_scales.pop(key) 
-
-        self.cost_functions = []
-        self.cost_names = []
-        self.cost_k_values = []
-        self.cost_d_values_tensor = []
-
-        for name, scale in self.cost_scales.items():
-            cost_func_name = '_cost_' + name
-            
-            # Check if the cost function exists
-            if hasattr(self, cost_func_name):
-                self.cost_names.append(name)
-                self.cost_functions.append(getattr(self, cost_func_name))
-                self.cost_k_values.append(float(scale))
-                print(f"✓ Loaded cost function: {cost_func_name}")
-            else:
-                print(f"⚠ Warning: Cost function '{cost_func_name}' not found. Skipping.")
-                # Create a dummy function that returns zeros
-                setattr(self, cost_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
-                self.cost_names.append(name)
-                self.cost_functions.append(getattr(self, cost_func_name))
-                self.cost_k_values.append(float(scale))
-
-        # Handle cost d values
-        for name, value in self.cost_d_values.items():
-            cost_func_name = '_cost_' + name
-            if hasattr(self, cost_func_name):
-                self.cost_d_values_tensor.append(float(value))
-                print(f"✓ Loaded cost d-value for: {cost_func_name}")
-            else:
-                print(f"⚠ Warning: Cost function '{cost_func_name}' for d-value not found. Using default.")
-                self.cost_d_values_tensor.append(float(value))
-
-        self.cost_k_values = torch.FloatTensor(self.cost_k_values).view(1,-1).to(self.device)
-        self.cost_d_values_tensor = torch.FloatTensor(self.cost_d_values_tensor).view(1,1,-1).to(self.device)
-
-        self.cost_episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-                                for name in self.cost_scales.keys()}
-
-    def compute_reward(self):
-        """Compute rewards for multi-robot system"""
-        self.rew_buf[:] = 0.
-        for i in range(len(self.reward_functions)):
-            name = self.reward_names[i]
-            rew = self.reward_functions[i]() * self.reward_scales[name]
-            self.rew_buf += rew
-            self.episode_sums[name] += rew
-        
-        if self.cfg.rewards.only_positive_rewards:
-            self.rew_buf[:] = torch.clip(self.rew_buf[:], min=0.)
-        
-        if "termination" in self.reward_scales:
-            rew = self._reward_termination() * self.reward_scales["termination"]
-            self.rew_buf += rew
-            self.episode_sums["termination"] += rew
-
-    def compute_cost(self):
-        """Compute costs for multi-robot system"""
-        self.cost_buf[:] = 0
-        for i in range(len(self.cost_functions)):
-            name = self.cost_names[i]
-            cost = self.cost_functions[i]() * self.dt
-            self.cost_buf[:, i] += cost
-            self.cost_episode_sums[name] += cost
-
-    def check_termination(self):
-        """Check termination conditions for multi-robot system"""
-        self.reset_buf = torch.any(
-            torch.norm(self.contact_forces[:, self.termination_contact_indices, :], dim=-1) > 1.,
-            dim=1)
-        self.time_out_buf = self.episode_length_buf > self.max_episode_length
-        self.reset_buf |= self.time_out_buf
-
-    # ================ REWARD FUNCTIONS - COMPLETE ================
+    # ================ REWARD FUNCTIONS ================
     def _reward_tracking_lin_vel(self):
         """Track linear velocity commands - average across robots"""
         lin_vel_errors = []
@@ -1323,23 +1227,74 @@ class MultiRobotGo2Env(BaseEnv):
         return torch.full((self.num_robots_per_env, self.num_envs), -1, dtype=torch.float)
 
     #TODO: implement the high-level rewards
+    ## High level rewards are computed based on the overall task progress
     
     def _highrew_nevigation(self):
-        """+15 if the distance decrease, -5 otherwise"""
-        return
+        """+15 if the distance decrease, -5 otherwise
+        I had some doubt in between either averaging the difference in distance between the robots and target destination for the nearness OR using payload position only relative to the target destination
+        For now I used the payload position only as it makes more sense for the overall task completion
+        """
+        payload_pos = self.root_states[:, 0:3]
+        current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
+
+        ## Handling the first time initialization.
+        ## For the first step, we don't have last distance to compare to, so we just initialize and give zero reward
+        if not self.distance_initialized:
+            self.last_payload_dist = current_dist.clone()
+            self.distance_initialized = True
+            return torch.zeros_like(current_dist)
+        
+        ## Comparing the distance based on last step
+        progress = self.last_payload_dist - current_dist
+
+        reward = torch.where(progress > 0, 
+                        torch.tensor(15.0, device=self.device), 
+                        torch.tensor(-5.0, device=self.device))   ## Reward for decreasing distance, penalty otherwise
+        
+        self.last_payload_dist = current_dist.clone()
+        return reward
     
     def _highrew_success(self):
-        """+1000 if the task complete"""
-        return
+        """+1000 if the task complete.
+        Also computed based on the payload position only for now.
+        """
+        payload_pos = self.root_states[:, 0:3]
+        current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
+        success_threshold = 0.2  # can be changed for now 0.2 is set which is close enough
+        reward = torch.where(current_dist < success_threshold, 
+                        torch.tensor(1000.0, device=self.device), 
+                        torch.tensor(0.0, device=self.device))
+        return reward
 
     def _highrew_termination(self):
         """termination penalty"""
         return
     
     def _highrew_direction(self):
-        """Penalize the difference between direction of the 2 robots"""
-        return # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
+        """Penalize the difference between direction of the 2 robots
+        # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
 
+        Question: Do we also need to consider the direction towards the target destination?
+        For now, just the alignment between 2 robots is considered
+        1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
+        """
+        ## Self.forward_vec is already defined as [1, 0, 0]
+        ## Transforming it from each robot's base frame to world frame
+        forward_robot_0_world = quat_apply(self.robot_base_quat[0], self.forward_vec)
+        forward_robot_1_world = quat_apply(self.robot_base_quat[1], self.forward_vec) 
+
+        
+        forward_robot_0 = forward_robot_0_world[:, :2]  # [num_envs, 2]  ## Only the x, y components are needed for horizontal angle calculation
+        forward_robot_1 = forward_robot_1_world[:, :2]  
+
+        ## Normalizing the vectors
+        forward_robot_0 = forward_robot_0 / torch.norm(forward_robot_0, dim=1, keepdim=True)
+        forward_robot_1 = forward_robot_1 / torch.norm(forward_robot_1, dim=1, keepdim=True)
+
+        # Cosine similarity = dot product of normalized vectors
+        alignment = torch.sum(forward_robot_0 * forward_robot_1, dim=1)   # 1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
+
+        return alignment
     # ================ COST FUNCTIONS - COMPLETE ================
     def _cost_dof_pos_limits(self):
         """Cost for joint position limits - average across robots"""
@@ -1365,7 +1320,7 @@ class MultiRobotGo2Env(BaseEnv):
         """Cost for collisions - use combined contact forces"""
         return torch.sum(1.*(torch.norm(self.contact_forces[:, self.penalised_contact_indices, :], dim=-1) > 0.1), dim=1)
 
-    # ================ RESET FUNCTIONS - COMPLETE ================
+    # ================ RESET FUNCTIONS ================
     def reset_idx(self, env_ids):
         """Reset specified environments"""
         if len(env_ids) == 0:
@@ -1398,6 +1353,12 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_phase[robot_id][env_ids, :] = 0.
             self.robot_phase_time[robot_id][env_ids, :] = 0.
         
+        ## Update distance tracking for reset environments
+        if len(env_ids) > 0:
+            payload_pos = self.root_states[env_ids, 0:3]
+            current_dist = torch.norm(self.command_target_world[env_ids] - payload_pos, dim=1)
+            self.last_payload_dist[env_ids] = current_dist.clone()  
+
         # reset common buffers
         self.episode_length_buf[env_ids] = 0
         self.reset_buf[env_ids] = 1
@@ -1508,7 +1469,7 @@ class MultiRobotGo2Env(BaseEnv):
             self.sim, forceTensor=gymtorch.unwrap_tensor(self.disturbance),
             space=gymapi.CoordinateSpace.LOCAL_SPACE)
 
-    # ================ TERRAIN FUNCTIONS - COMPLETE ================
+    # ================ TERRAIN FUNCTIONS ================
     def _get_heights(self, env_ids=None):
         """Get terrain heights around robots (use robot 0 as reference)"""
         if self.cfg.terrain.mesh_type == 'plane':
@@ -1540,7 +1501,7 @@ class MultiRobotGo2Env(BaseEnv):
         
         return heights.view(self.num_envs, -1) * self.terrain.cfg.vertical_scale
 
-    # ================ CAMERA FUNCTIONS - COMPLETE ================
+    # ================ CAMERA FUNCTIONS ================
     def attach_camera(self, i, env_handle, actor_handle):
         """Attach camera to the multi-robot system"""
         if self.cfg.depth.use_camera:
@@ -1689,7 +1650,9 @@ class MultiRobotGo2Env(BaseEnv):
         })
         return obs_dict
 
-    # ================ BASE CLASS OVERRIDES - COMPLETE ================
+    
+
+    # ================ BASE CLASS OVERRIDES ================
     def create_sim(self):
         """Create simulation, terrain and environments"""
         self.up_axis_idx = 2
@@ -1784,3 +1747,120 @@ class MultiRobotGo2Env(BaseEnv):
         return torch.mean(torch.stack(powers), dim=0)
 
     # Add more reward/cost functions as needed from single-robot environment...
+
+
+
+    # ================ REWARD & COST FUNCTIONS ================
+    def _prepare_reward_function(self):
+        """Prepare reward functions for multi-robot setup"""
+        # remove zero scales + multiply non-zero ones by dt
+        for key in list(self.reward_scales.keys()):
+            scale = self.reward_scales[key]
+            if scale == 0:
+                self.reward_scales.pop(key) 
+            else:
+                self.reward_scales[key] *= self.dt
+        
+        # prepare list of functions
+        self.reward_functions = []
+        self.reward_names = []
+        
+        for name, scale in self.reward_scales.items():
+            if name == "termination":
+                continue
+            
+            reward_func_name = '_reward_' + name
+            
+            # Check if the reward function exists
+            if hasattr(self, reward_func_name):
+                self.reward_names.append(name)
+                self.reward_functions.append(getattr(self, reward_func_name))
+            else:
+                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
+                # Create a dummy function that returns zeros
+                setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
+                self.reward_names.append(name)
+                self.reward_functions.append(getattr(self, reward_func_name))
+
+        # reward episode sums
+        self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                            for name in self.reward_scales.keys()}
+    def _prepare_cost_function(self):
+        """Prepare cost functions for multi-robot setup"""
+        # remove zero scales
+        for key in list(self.cost_scales.keys()):
+            scale = self.cost_scales[key]
+            if scale == 0:
+                self.cost_scales.pop(key) 
+
+        self.cost_functions = []
+        self.cost_names = []
+        self.cost_k_values = []
+        self.cost_d_values_tensor = []
+
+        for name, scale in self.cost_scales.items():
+            cost_func_name = '_cost_' + name
+            
+            # Check if the cost function exists
+            if hasattr(self, cost_func_name):
+                self.cost_names.append(name)
+                self.cost_functions.append(getattr(self, cost_func_name))
+                self.cost_k_values.append(float(scale))
+                print(f"✓ Loaded cost function: {cost_func_name}")
+            else:
+                print(f"⚠ Warning: Cost function '{cost_func_name}' not found. Skipping.")
+                # Create a dummy function that returns zeros
+                setattr(self, cost_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
+                self.cost_names.append(name)
+                self.cost_functions.append(getattr(self, cost_func_name))
+                self.cost_k_values.append(float(scale))
+
+        # Handle cost d values
+        for name, value in self.cost_d_values.items():
+            cost_func_name = '_cost_' + name
+            if hasattr(self, cost_func_name):
+                self.cost_d_values_tensor.append(float(value))
+                print(f"✓ Loaded cost d-value for: {cost_func_name}")
+            else:
+                print(f"⚠ Warning: Cost function '{cost_func_name}' for d-value not found. Using default.")
+                self.cost_d_values_tensor.append(float(value))
+
+        self.cost_k_values = torch.FloatTensor(self.cost_k_values).view(1,-1).to(self.device)
+        self.cost_d_values_tensor = torch.FloatTensor(self.cost_d_values_tensor).view(1,1,-1).to(self.device)
+
+        self.cost_episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                                for name in self.cost_scales.keys()}
+
+    def compute_reward(self):
+        """Compute rewards for multi-robot system"""
+        self.rew_buf[:] = 0.
+        for i in range(len(self.reward_functions)):
+            name = self.reward_names[i]
+            rew = self.reward_functions[i]() * self.reward_scales[name]
+            self.rew_buf += rew
+            self.episode_sums[name] += rew
+        
+        if self.cfg.rewards.only_positive_rewards:
+            self.rew_buf[:] = torch.clip(self.rew_buf[:], min=0.)
+        
+        if "termination" in self.reward_scales:
+            rew = self._reward_termination() * self.reward_scales["termination"]
+            self.rew_buf += rew
+            self.episode_sums["termination"] += rew
+
+    def compute_cost(self):
+        """Compute costs for multi-robot system"""
+        self.cost_buf[:] = 0
+        for i in range(len(self.cost_functions)):
+            name = self.cost_names[i]
+            cost = self.cost_functions[i]() * self.dt
+            self.cost_buf[:, i] += cost
+            self.cost_episode_sums[name] += cost
+
+    def check_termination(self):
+        """Check termination conditions for multi-robot system"""
+        self.reset_buf = torch.any(
+            torch.norm(self.contact_forces[:, self.termination_contact_indices, :], dim=-1) > 1.,
+            dim=1)
+        self.time_out_buf = self.episode_length_buf > self.max_episode_length
+        self.reset_buf |= self.time_out_buf
