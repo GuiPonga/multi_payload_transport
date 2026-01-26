@@ -1233,7 +1233,11 @@ class MultiRobotGo2Env(BaseEnv):
         """+15 if the distance decrease, -5 otherwise
         I had some doubt in between either averaging the difference in distance between the robots and target destination for the nearness OR using payload position only relative to the target destination
         For now I used the payload position only as it makes more sense for the overall task completion
+
+        ## Since the rewards is based on the distance between payload and target, the rewards if computed per robots will have same value per env.
+        ## Gui (asked): Get shape to be (num_robots_per_env, num_envs) for consistency with other high-level rewards
         """
+
         payload_pos = self.root_states[:, 0:3]
         current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
 
@@ -1242,7 +1246,7 @@ class MultiRobotGo2Env(BaseEnv):
         if not self.distance_initialized:
             self.last_payload_dist = current_dist.clone()
             self.distance_initialized = True
-            return torch.zeros_like(current_dist)
+            return torch.zeros((self.num_robots_per_env, self.num_envs), dtype=torch.float, device=self.device)
         
         ## Comparing the distance based on last step
         progress = self.last_payload_dist - current_dist
@@ -1251,12 +1255,18 @@ class MultiRobotGo2Env(BaseEnv):
                         torch.tensor(15.0, device=self.device), 
                         torch.tensor(-5.0, device=self.device))   ## Reward for decreasing distance, penalty otherwise
         
+        ## Expanding to have shape (num_robots_per_env, num_envs)
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
         self.last_payload_dist = current_dist.clone()
-        return reward
+        return robot_reward
+    
     
     def _highrew_success(self):
         """+1000 if the task complete.
         Also computed based on the payload position only for now.
+
+        ## Since the reward is once again based on target reaching the destination, the rewards if computed per robots will have same value per env.
+        ## Modifying to match the shape (num_robots_per_env, num_envs) for consistency with other high-level rewards
         """
         payload_pos = self.root_states[:, 0:3]
         current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
@@ -1264,10 +1274,26 @@ class MultiRobotGo2Env(BaseEnv):
         reward = torch.where(current_dist < success_threshold, 
                         torch.tensor(1000.0, device=self.device), 
                         torch.tensor(0.0, device=self.device))
-        return reward
+        
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
+        return robot_reward
 
     def _highrew_termination(self):
-        """termination penalty"""
+        """termination penalty
+        Question: don't know if this is the way
+        What's being done: rewards is based on how riskier the action taken was based on : 
+        ## Also made to ensure that we are accocunting for differnet environments and terrain types... because a higher tilt in flat plane will mean the chances
+        of risks is higher which we should be avoiding so the penalty should be higher 
+
+        however in stiars or incline terrains, a higher tilt is expected so the penalty should be lower
+        """
+
+
+        # Get payload orientation
+        payload_up = quat_apply(self.root_states[:, 3:7], torch.tensor([0, 0, 1], device=self.device))
+
+
+
         return
     
     def _highrew_direction(self):
@@ -1276,7 +1302,7 @@ class MultiRobotGo2Env(BaseEnv):
 
         Question: Do we also need to consider the direction towards the target destination?
         For now, just the alignment between 2 robots is considered
-        1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
+        +-5 is set as range because the other rewards are in the range of 10s and 100s... small would mean this reward would be negligible
         """
         ## Self.forward_vec is already defined as [1, 0, 0]
         ## Transforming it from each robot's base frame to world frame
@@ -1294,8 +1320,12 @@ class MultiRobotGo2Env(BaseEnv):
         # Cosine similarity = dot product of normalized vectors
         alignment = torch.sum(forward_robot_0 * forward_robot_1, dim=1)   # 1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
 
-        return alignment
-    # ================ COST FUNCTIONS - COMPLETE ================
+        reward = alignment * 5.0  # Scale to +-5
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
+        return robot_reward
+
+        
+    # ================ COST FUNCTIONS ================
     def _cost_dof_pos_limits(self):
         """Cost for joint position limits - average across robots"""
         limit_costs = []
@@ -1572,7 +1602,7 @@ class MultiRobotGo2Env(BaseEnv):
         cam_target = gymapi.Vec3(lookat[0], lookat[1], lookat[2])
         self.gym.viewer_camera_look_at(self.viewer, None, cam_pos, cam_target)
 
-    # ================ CURRICULUM FUNCTIONS - COMPLETE ================
+    # ================ CURRICULUM FUNCTIONS ================
     def _update_terrain_curriculum(self, env_ids):
         """Update terrain curriculum for multi-robot"""
         if not self.init_done:
@@ -1591,6 +1621,7 @@ class MultiRobotGo2Env(BaseEnv):
             torch.clip(self.terrain_levels[env_ids], 0))
         
         self.env_origins[env_ids] = self.terrain_origins[self.terrain_levels[env_ids], self.terrain_types[env_ids]]
+
 
     def _update_command_curriculum(self, env_ids):
         """Update command curriculum for multi-robot"""
