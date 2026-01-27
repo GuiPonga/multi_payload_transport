@@ -90,6 +90,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.dt = self.cfg.control.decimation * self.sim_params.dt
         self.obs_scales = self.cfg.normalization.obs_scales
         self.reward_scales = class_to_dict(self.cfg.rewards.scales)
+        self.high_reward_scales = class_to_dict(self.cfg.rewards.high_scales) ## Added for high scales (need to optimize the values tho)
         self.cost_scales = class_to_dict(self.cfg.costs.scales)
         self.cost_d_values = class_to_dict(self.cfg.costs.d_values)
         self.command_ranges = class_to_dict(self.cfg.commands.ranges)
@@ -793,7 +794,7 @@ class MultiRobotGo2Env(BaseEnv):
         obs_dict = {robot_id: self.robot_low_obs_buf[robot_id] 
                    for robot_id in range(self.num_robots_per_env)}
         
-        return obs_dict, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras
+        return obs_dict, None, self.highrew_buf, self.cost_buf, self.reset_buf, self.extras
         
 
     def _compute_torques_for_robot(self, robot_id: int) -> torch.Tensor:
@@ -876,6 +877,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.check_termination()
         self.compute_reward()
         self.compute_cost()
+        self.compute_highrew()   ## Just seperated high level reward computation
         
         # Reset environments
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
@@ -1782,8 +1784,10 @@ class MultiRobotGo2Env(BaseEnv):
 
 
     # ================ REWARD & COST FUNCTIONS ================
+
     def _prepare_reward_function(self):
         """Prepare reward functions for multi-robot setup"""
+
         # remove zero scales + multiply non-zero ones by dt
         for key in list(self.reward_scales.keys()):
             scale = self.reward_scales[key]
@@ -1795,6 +1799,8 @@ class MultiRobotGo2Env(BaseEnv):
         # prepare list of functions
         self.reward_functions = []
         self.reward_names = []
+        self.highrew_functions = []
+        self.highrew_names = []
         
         for name, scale in self.reward_scales.items():
             if name == "termination":
@@ -1806,16 +1812,29 @@ class MultiRobotGo2Env(BaseEnv):
             if hasattr(self, reward_func_name):
                 self.reward_names.append(name)
                 self.reward_functions.append(getattr(self, reward_func_name))
-            else:
-                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
+
+            else:  ## Just done for now so that the low level rewards runs during test... need to complete the missing reward functions later
+                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")  
                 # Create a dummy function that returns zeros
                 setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
                 self.reward_names.append(name)
                 self.reward_functions.append(getattr(self, reward_func_name))
+        
+        for name, scale in self.highrew_scales.items():
+            highrew_func_name = '_highrew_'+ name
+            self.highrew_names.append(name)
+            self.highrew_functions.append(getattr(self, highrew_func_name))
 
         # reward episode sums
         self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
                             for name in self.reward_scales.keys()}
+
+        ## Creating similar episode wise buffer for high level rewards 
+        self.highrew_episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                            for name in self.highrew_scales.keys()}
+
+
+    ## Not used currently but keeping it just in case
     def _prepare_cost_function(self):
         """Prepare cost functions for multi-robot setup"""
         # remove zero scales
@@ -1878,6 +1897,29 @@ class MultiRobotGo2Env(BaseEnv):
             rew = self._reward_termination() * self.reward_scales["termination"]
             self.rew_buf += rew
             self.episode_sums["termination"] += rew
+    
+    ## Since we are just doing high level rewards for now, keeping it separate from compute_reward function
+
+    def compute_highrew(self):
+        """Compute high-level rewards for multi-robot system"""
+
+        self.highrew_buf = torch.zeros((self.num_robots_per_env, self.num_envs), dtype=torch.float, device=self.device)
+
+        for i in range(len(self.highrew_functions)):
+            name = self.highrew_names[i]
+            highrew = self.highrew_functions[i]() #* self.highrew_scales[name]
+            self.highrew_buf += highrew
+            self.highrew_episode_sums[name] += highrew
+        
+        if self.cfg.rewards.only_positive_rewards:
+            self.highrew_buf[:] = torch.clip(self.highrew_buf[:], min=0.)  ## Clipping to ensure no negative rewards (just the approach from above compute_rewards)
+
+        if "termination" in self.highrew_scales:
+            highrew = self._highrew_termination() #* self.highrew_scales["termination"]
+            self.highrew_buf += highrew
+            self.highrew_episode_sums["termination"] += highrew
+
+
 
     def compute_cost(self):
         """Compute costs for multi-robot system"""

@@ -457,6 +457,14 @@ class Go2Config(BaseConfig):
             too_close = -.25
             # forward_with_no_obstacle = 1
 
+        class high_scales:
+            ## For now the scales are set randomly (need to be looked later on again)
+            navigation = 5.0
+            success = 1.0
+            termination = 1.0
+            direction = 2.5
+            time_penalty = -0.1
+
 
     '''
     This class configures domain randomization, varying simulation parameters to improve policy robustness.
