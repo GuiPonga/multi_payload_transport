@@ -82,6 +82,7 @@ class MultiRobotGo2Env(BaseEnv):
         self._init_buffers()
         self._prepare_reward_function()
         self._prepare_cost_function()
+        self._prepare_high_reward_function()
         self.init_done = True
         self.global_counter = 0
 
@@ -90,6 +91,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.dt = self.cfg.control.decimation * self.sim_params.dt
         self.obs_scales = self.cfg.normalization.obs_scales
         self.reward_scales = class_to_dict(self.cfg.rewards.scales)
+        self.highrew_scales = class_to_dict(self.cfg.highrew.scales)
         self.cost_scales = class_to_dict(self.cfg.costs.scales)
         self.cost_d_values = class_to_dict(self.cfg.costs.d_values)
         self.command_ranges = class_to_dict(self.cfg.commands.ranges)
@@ -554,9 +556,9 @@ class MultiRobotGo2Env(BaseEnv):
         # obs_size should replace 45???
         for robot_id in range(self.num_robots_per_env):
             obs_size = self.cfg.env.n_proprio  ## set to 45
-            high_obs_size = 6 # 3D vectors pointed to the target and carrier
+            high_obs_size = 21 # 3D vectors pointed to the target and carrier
             self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, 45, device=self.device)
-            self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, high_obs_size, device=self.device)
+            self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, self.num_highobs, device=self.device)
             
             if self.cfg.env.history_encoding:
                 self.robot_low_obs_history_buf[robot_id] = torch.zeros(
@@ -783,10 +785,14 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_low_obs_buf[robot_id][:, None, :].clone()
             ], dim=1)   
         """
+        """
         obs_dict = {robot_id: self.robot_low_obs_buf[robot_id] 
                    for robot_id in range(self.num_robots_per_env)}
+        """
+        high_obs_dict = {}
+        high_rew_dict = {}
         
-        return obs_dict, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras
+        return self.robot_low_obs_buf, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras, self.robot_high_obs_buf, self.highrew_buf
         
 
     def _compute_torques_for_robot(self, robot_id: int) -> torch.Tensor:
@@ -1016,13 +1022,15 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_high_action_history_buf[robot_id][:, -1]                # 3 command velocities
             ), dim = -1)
 
+            self.robot_high_obs_buf[robot_id] = high_obs_buf
+
 
             # Add noise if configured
             if self.cfg.noise.add_noise:
                 noise_scales = self.cfg.noise.noise_scales
                 noise_level = self.cfg.noise.noise_level
                 noise_vec = torch.cat((
-                    torch.zeros(3),
+                    # torch.zeros(3), base velocity is not used
                     torch.ones(3) * noise_scales.ang_vel * noise_level,
                     torch.ones(3) * noise_scales.gravity * noise_level,
                     torch.zeros(3),
@@ -1088,7 +1096,12 @@ class MultiRobotGo2Env(BaseEnv):
         obs_hist_flat = obs_full[:, 45:]  # Flattened history
         obs_hist_3d = obs_hist_flat.view(-1, 10, 45)  # Reshape
         
-        return obs_current, obs_hist_3d
+        return obs_full, obs_current, obs_hist_3d
+    
+    def get_high_observations(self):
+        """Returning a dict of high observation of each robot (Each item of the dict is tensor (shape: [num_envs, num_obs]))"""
+        return self.robot_high_obs_buf
+
 
     # ================ REWARD & COST FUNCTIONS - COMPLETE ================
     def _prepare_reward_function(self):
@@ -1125,6 +1138,42 @@ class MultiRobotGo2Env(BaseEnv):
         # reward episode sums
         self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
                             for name in self.reward_scales.keys()}
+    
+    def _prepare_high_reward_function(self):
+        """Prepare reward functions for multi-robot setup"""
+        # remove zero scales + multiply non-zero ones by dt
+        for key in list(self.highrew_scales.keys()):
+            scale = self.highrew_scales[key]
+            if scale == 0:
+                self.highrew_scales.pop(key) 
+            else:
+                self.highrew_scales[key] *= self.dt
+        
+        # prepare list of functions
+        self.highrew_functions = []
+        self.highrew_names = []
+        
+        for name, scale in self.highrew_scales.items():
+            if name == "termination":
+                continue
+            
+            reward_func_name = '_highrew_' + name
+            
+            # Check if the reward function exists
+            if hasattr(self, reward_func_name):
+                self.highrew_names.append(name)
+                self.highrew_functions.append(getattr(self, reward_func_name))
+            else:
+                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
+                # Create a dummy function that returns zeros
+                setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
+                self.highrew_names.append(name)
+                self.highrew_functions.append(getattr(self, reward_func_name))
+
+        # reward episode sums
+        self.high_episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
+                            for name in self.highrew_scales.keys()}
+
     def _prepare_cost_function(self):
         """Prepare cost functions for multi-robot setup"""
         # remove zero scales
@@ -1187,6 +1236,26 @@ class MultiRobotGo2Env(BaseEnv):
             rew = self._reward_termination() * self.reward_scales["termination"]
             self.rew_buf += rew
             self.episode_sums["termination"] += rew
+
+    def compute_high_reward(self):
+        """Compute high-level rewards"""
+        # highrew_buf is 1d tensor [num_robots_per_env * num_env], while highrew_functions are 2d tensor [num_robots_per_env, num_env]
+        self.highrew_buf[:] = 0.
+        for i in range(len(self.highrew_functions)):
+            name = self.highrew_names[i]
+            rew = self.highrew_functions[i]().flatten() * self.highrew_scales[name]
+            self.highrew_buf[:] += rew
+            self.high_episode_sums[name] += rew
+            
+        if self.cfg.rewards.only_positive_rewards:
+            self.highrew_buf[:] = torch.clip(self.highrew_buf[:], min=0.)
+            
+        if "termination" in self.highrew_scales:
+            rew = self._reward_termination().flatten() * self.highrew_scales["termination"]
+            self.highrew_buf += rew
+            self.high_episode_sums["termination"] += rew
+            print(f'termination added to the reward')
+
 
     def compute_cost(self):
         """Compute costs for multi-robot system"""
@@ -1318,21 +1387,21 @@ class MultiRobotGo2Env(BaseEnv):
 
     #TODO: implement the high-level rewards
     
-    def _highrew_nevigation(self):
+    def _highrew_navigation(self):
         """+15 if the distance decrease, -5 otherwise"""
-        return
+        return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float)
     
     def _highrew_success(self):
         """+1000 if the task complete"""
-        return
+        return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float)
 
     def _highrew_termination(self):
         """termination penalty"""
-        return
+        return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float)
     
     def _highrew_direction(self):
         """Penalize the difference between direction of the 2 robots"""
-        return # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
+        return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float) # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
 
     # ================ COST FUNCTIONS - COMPLETE ================
     def _cost_dof_pos_limits(self):
@@ -1407,13 +1476,18 @@ class MultiRobotGo2Env(BaseEnv):
             self.extras["episode"]['cost_' + key] = torch.mean(
                 self.cost_episode_sums[key][env_ids]) / self.max_episode_length_s
             self.cost_episode_sums[key][env_ids] = 0.
+
+        for key in self.high_episode_sums.keys():
+            self.extras["episode"]['high_' + key] = torch.mean(
+                self.high_episode_sums[key][env_ids]) / self.max_episode_length_s
+            self.high_episode_sums[key][env_ids] = 0.
         
         if self.cfg.terrain.curriculum:
             self.extras["episode"]["terrain_level"] = torch.mean(self.terrain_levels.float())
         if self.cfg.commands.curriculum:
             self.extras["episode"]["max_command_x"] = self.command_ranges["lin_vel_x"][1]
         if self.cfg.env.send_timeouts:
-            self.extras["time_outs"] = self.time_out_buf
+            self.extras["time_outs"] = self.time_out_buf.repeat(self.num_robots_per_env) #Repeat the time out bufs for all the robots
 
     def _reset_dofs(self, env_ids):
         """Reset DOF states for specified environments"""
@@ -1677,7 +1751,7 @@ class MultiRobotGo2Env(BaseEnv):
     def reset(self):
         """Reset all environments"""
         self.reset_idx(torch.arange(self.num_envs, device=self.device))
-        obs_dict, _, _, _, _, _ = self.step({
+        obs_dict, _, _, _, _, _, _, _ = self.step({
             0: torch.zeros(self.num_envs, self.num_actions, device=self.device, requires_grad=False),
             1: torch.zeros(self.num_envs, self.num_actions, device=self.device, requires_grad=False)
         })

@@ -9,6 +9,7 @@ from torch.utils.tensorboard import SummaryWriter
 import torch
 from global_config import ROOT_DIR
 from envs.base_env import BaseEnv
+from envs.go3_env import MultiRobotGo2Env
 
 from modules.actor_critic import ActorCriticBarlowTwins
 from algorithms.cppo import NP3O
@@ -17,10 +18,10 @@ from modules.depth_backbone import DepthOnlyFCBackbone58x87, RecurrentDepthBackb
 
 from copy import copy, deepcopy
 
-class OnConstraintPolicyRunner:
+class OnConstraintHighPolicyRunner:
 
     def __init__(self,
-                 env: BaseEnv,
+                 env: MultiRobotGo2Env,
                  train_cfg,
                  log_dir=None,
                  device='cpu'):
@@ -36,12 +37,12 @@ class OnConstraintPolicyRunner:
         # 从 self.cfg["policy_class_name"] 中获取策略类的名称（比如 "ActorCritic"），用 eval 函数将其转换为类对象。这是一种动态加载类的方式
         actor_critic_class = eval(self.cfg["policy_class_name"]) 
         # 创建一个演员-评论家模型实例
-        actor_critic = actor_critic_class(self.env.cfg.env.n_proprio,
-                                                      self.env.cfg.env.n_scan,
-                                                      self.env.num_obs,
-                                                      self.env.cfg.env.n_priv_latent,
-                                                      self.env.cfg.env.history_len,
-                                                      self.env.num_actions,
+        actor_critic = actor_critic_class(self.env.num_highobs, # self.env.cfg.env.n_proprio
+                                                      0, # n_scan
+                                                      self.env.num_totalhighobs, # 21 (num_obs)
+                                                      0, # num_priv_latent or self.env.cfg.env.n_priv_latent
+                                                      self.env.cfg.env.history_len, # Set to 10
+                                                      self.env.num_high_actions, # 3 (Command velocity)
                                                       **self.policy_cfg)
         
         # 如果配置中指定了 'resume'（恢复训练）为 True：
@@ -54,7 +55,7 @@ class OnConstraintPolicyRunner:
         actor_critic.to(self.device)
         
 
-        # Depth encoder
+        # Depth encoder (Skip if camera is not used)
         self.if_depth = self.depth_encoder_cfg["if_depth"]
         if self.if_depth:
             depth_backbone = DepthOnlyFCBackbone58x87(env.cfg.env.n_proprio, 
@@ -81,11 +82,11 @@ class OnConstraintPolicyRunner:
 
         # 初始化算法的存储空间
         self.alg.init_storage(
-            self.env.num_envs,   # 环境数量
+            self.env.num_robots_per_env * self.env.num_envs,   # 环境数量
             self.num_steps_per_env,   # 每个环境的步数
-            [self.env.num_obs],   # 观测空间维度（列表形式）。
-            [self.env.num_privileged_obs],  # 特权观测维度。
-            [self.env.num_actions], # 动作空间维度。
+            [self.env.num_totalhighobs],   # 观测空间维度（列表形式）。
+            [None], # [self.env.num_privileged_obs],  # 特权观测维度。
+            [3], # [self.env.num_actions], # 动作空间维度。
             [self.env.cfg.cost.num_costs], # 成本数量。
             self.env.cost_d_values_tensor # 成本相关的张量。
         )
@@ -98,6 +99,16 @@ class OnConstraintPolicyRunner:
 
         self.env.reset() # 重置环境，准备开始训练。
 
+        # Load policy
+        print("Loading pretrained policy...")
+        self.low_policy = torch.jit.load(os.path.join(ROOT_DIR, 'model.pt'))
+        self.low_policy.half()
+        self.low_policy.eval()
+        self.low_policy = self.low_policy.to(self.device)
+        print("Policy loaded successfully!\n")
+
+        self.num_hist = self.env.cfg.env.history_len
+        self.num_obs = 45
     
     # 定义学习方法，参数：
     # num_learning_iterations: 学习迭代次数。
@@ -113,10 +124,22 @@ class OnConstraintPolicyRunner:
             self.env.episode_length_buf = torch.randint_like(self.env.episode_length_buf,
                                                              high=int(self.env.max_episode_length))
 
-        obs = self.env.get_observations() # 获取当前观测
-        privileged_obs = self.env.get_privileged_observations() # 获取特权观测
+        # obs = self.env.get_observations() # 获取当前观测
+        # privileged_obs = self.env.get_privileged_observations() # 获取特权观测
+        high_obs = self.env.get_high_observations()
+        obs = torch.cat(list(high_obs.values()), dim=0).to(self.device) # convert dict to tensor [num_robots_per_env * num_env, num_obs]
+        tempt_hist = torch.zeros((self.env.num_robots_per_env * self.env.num_envs, 210)).to(self.device)
+        obs = torch.cat((obs, tempt_hist), dim=1) #TODO: Remove this later (Hist obs added temporaly)
+        print(f'obs shape after added history: {obs.shape}')
+        privileged_obs = None
         critic_obs = privileged_obs if privileged_obs is not None else obs # 如果有特权观测用它，否则用普通观测
         obs, critic_obs = obs.to(self.device), critic_obs.to(self.device) # 将 obs 和 critic_obs 移动到指定设备。
+
+        low_obs_r0, _, _ = self.env.get_observations_for_robot(0)
+        low_obs_r1, _, _ = self.env.get_observations_for_robot(1)
+        low_obs = torch.cat((low_obs_r0, low_obs_r1)).to(self.device)
+
+        command_3 = torch.zeros((self.env.num_envs, 1)).to(self.device) # command_volicities[3] (heading) is not used here
         
         # infos: 创建一个空字典，用于存储额外信息。
         # 如果启用了深度编码器，将深度缓冲区克隆并移动到设备，否则为 None。
@@ -129,8 +152,8 @@ class OnConstraintPolicyRunner:
         ep_infos = [] # 存储回合信息
         rewbuffer = deque(maxlen=100) # 奖励缓冲区，最多存 100 个。
         lenbuffer = deque(maxlen=100) # 回合长度缓冲区，最多存 100 个。
-        cur_reward_sum = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device) # 当前奖励和，初始化为零向量。
-        cur_episode_length = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device) # 当前回合长度，初始化为零向量。
+        cur_reward_sum = torch.zeros(self.env.num_robots_per_env * self.env.num_envs, dtype=torch.float, device=self.device) # 当前奖励和，初始化为零向量。
+        cur_episode_length = torch.zeros(self.env.num_robots_per_env * self.env.num_envs, dtype=torch.float, device=self.device) # 当前回合长度，初始化为零向量。
 
         tot_iter = self.current_learning_iteration + num_learning_iterations # 计算总迭代次数。
         # self.act_shed,self.imi_shed,self.lag_shed = hard_phase_schedualer(max_iters=tot_iter,
@@ -167,16 +190,51 @@ class OnConstraintPolicyRunner:
             # Rollout
             with torch.inference_mode(): # torch.inference_mode(): 禁用梯度计算（节省内存，加速推理）。
                 for i in range(self.num_steps_per_env): # 循环 num_steps_per_env 次：
-                   
-                    actions = self.alg.act(obs, critic_obs, infos) # actions: 根据当前观测和信息生成动作
+                    print(f'i: {obs.shape}')
+                    high_actions = self.alg.act(obs, critic_obs, infos) # actions: 根据当前观测和信息生成动作
+                    
+                    #Get the low actions from high actions and low observations
+                    self.env.robot_commands[0] = torch.cat((high_actions[:self.env.num_envs, :], command_3), dim=1) #First Robot
+                    self.env.robot_commands[1] = torch.cat((high_actions[self.env.num_envs:, :], command_3), dim=1) #second Robot
+                    print(f'command:{self.env.robot_commands}')
+                    print(f'low obs shape:{low_obs.shape}')
+                    low_obs = low_obs.to(self.device)
+                    low_obs_current_r0 = low_obs.half()[:self.env.num_envs, :self.num_obs] #First Robot
+                    low_obs_current_r1 = low_obs.half()[self.env.num_envs:, :self.num_obs] #second Robot
+                    #print(self.num_hist * self.num_obs)
+                    #print(low_obs.half()[:self.env.num_envs, :-self.num_hist * self.num_obs].shape)
+                    low_obs_hist_r0 = low_obs.half()[:self.env.num_envs, -self.num_hist * self.num_obs:].view(-1, self.num_hist, self.num_obs) #3D history of low obs
+                    low_obs_hist_r1 = low_obs.half()[self.env.num_envs:, -self.num_hist * self.num_obs:].view(-1, self.num_hist, self.num_obs)
+                    #print(low_obs_current_r0.shape)
+                    #print(low_obs.half()[:self.env.num_envs, :-self.num_hist * self.num_obs].shape)
+                    print(low_obs_hist_r0.shape)
+                    with torch.no_grad():
+                        actions_robot0 = self.low_policy(low_obs_current_r0, low_obs_hist_r0)
+                        actions_robot1 = self.low_policy(low_obs_current_r1, low_obs_hist_r1)
+                    low_actions_dict = {0: actions_robot0, 1: actions_robot1}
                     
                     # 执行动作，获取新观测、特权观测、奖励、成本、完成标志和信息。
-                    obs, privileged_obs, rewards,costs,dones, infos = self.env.step(actions)  # obs has changed to next_obs !! if done obs has been reset
-                    critic_obs = privileged_obs if privileged_obs is not None else obs # 更新 critic_obs。
+                    #TODO: high_obs and high_rewards
+                    #TODO: (second priority: remove COST)
+                    # actions here should be dict
+                    low_obs, low_privileged_obs, low_rewards, costs,dones, infos, high_obs, rewards = self.env.step(low_actions_dict)  # obs has changed to next_obs !! if done obs has been reset
+                    low_obs = torch.cat((low_obs[0], low_obs[1]), dim=0)
+                    #TODO: Probably will have bugs about costs dimension
+                    #TODO: make obs and rew tensor instead of dict
+                    obs = torch.cat((high_obs[0], high_obs[1]), dim=0)
+                    print(f'before: {obs.shape}')
+                    obs = torch.cat((obs, tempt_hist), dim=1) #TODO: Remove this later (Hist obs added temporaly)
+                    print(f'after:{obs.shape}')
+                    #critic_obs = privileged_obs if privileged_obs is not None else obs # 更新 critic_obs。
+                    critic_obs = obs
                     # 将所有数据移动到指定设备。
-                    obs, critic_obs,rewards,costs,dones = obs.to(self.device), critic_obs.to(self.device), rewards.to(self.device),costs.to(self.device),dones.to(self.device)
+                    rewards = rewards.flatten()
+                    low_obs, obs, critic_obs,rewards,costs,dones = low_obs.to(self.device), obs.to(self.device), critic_obs.to(self.device), rewards.to(self.device),costs.to(self.device),dones.to(self.device)
                     # 处理环境步进，存储数据等。
-                    self.alg.process_env_step(rewards,costs,dones, infos)
+                    print(costs.shape)
+                    repeated_costs = costs.repeat(self.env.num_robots_per_env, 1) # I think costs should be 0 tensors to disable costs completely
+                    repeated_dones = dones.repeat(self.env.num_robots_per_env)  #dones is reset_buf in go3__env.py, so should be repeated here before being fed into the algorithm
+                    self.alg.process_env_step(rewards,repeated_costs,repeated_dones, infos)
 
                     # 如果有日志目录：
                     if self.log_dir is not None:

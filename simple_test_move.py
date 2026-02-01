@@ -92,10 +92,12 @@ if __name__ == '__main__':
         env.robot_commands[1][:, 0] = 1.0
         env.robot_commands[1][:, 1] = 0.0
         env.robot_commands[1][:, 2] = 0.0
+
+        print(env.robot_commands)
         
         # Get current observations
-        obs_current_r0, _ = env.get_observations_for_robot(0)
-        obs_current_r1, _ = env.get_observations_for_robot(1)
+        obs_full_r0, obs_current_r0, _ = env.get_observations_for_robot(0)
+        obs_full_r1, obs_current_r1, _ = env.get_observations_for_robot(1)
         
         print(f"Frame {i}: obs shape: {obs_current_r0.shape}")  # Should be [10, 45]
         
@@ -113,6 +115,8 @@ if __name__ == '__main__':
             )
             history_buffers[robot_id][:, -1] = obs_current.half()  # [10, 45]
         
+        print(f'hist: {history_buffers[0].shape}')
+        print(f'cur_obs: {obs_current_r0.shape}')
         # Get actions from policy
         with torch.no_grad():
             actions_robot0 = policy(obs_current_r0.half(), history_buffers[0])
@@ -122,7 +126,12 @@ if __name__ == '__main__':
         
         # Step environment
         actions_dict = {0: actions_robot0, 1: actions_robot1}
-        obs_dict, _, _, _, _, _ = env.step(actions_dict)
+        obs_dict, _, _, _, _, _, high_obs, high_rew = env.step(actions_dict)
+
+        print(f'HighObs:{high_obs}')
+        print(f'HighObs.shape: {high_obs[0].shape}')
+        print(f'HighRew:{high_rew}')
+        print(f'HighRew.shape: {high_rew.shape}')
         
         # Render and record
         env.gym.step_graphics(env.sim)
