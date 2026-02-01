@@ -23,8 +23,8 @@ class NP3O:
                  gamma=0.998,
                  lam=0.95,
                  value_loss_coef=1.0,
-                 cost_value_loss_coef=1.0,
-                 cost_viol_loss_coef=1.0,
+                 cost_value_loss_coef=0.0, 
+                 cost_viol_loss_coef=0.0, #Cost coefs set to 0 to disable cost loss
                  entropy_coef=0.0,
                  learning_rate=1e-3,
                  max_grad_norm=1.0,
@@ -146,6 +146,10 @@ class NP3O:
         self.transition.dones = dones
         # Bootstrapping on time outs
         if 'time_outs' in infos:
+            print(infos['time_outs'].shape)
+            print(infos['time_outs'].unsqueeze(1).shape)
+            print(self.transition.values.shape)
+            print(self.transition.rewards.shape)
             self.transition.rewards += self.gamma * torch.squeeze(self.transition.values * infos['time_outs'].unsqueeze(1).to(self.device), 1)
             self.transition.costs += self.gamma * (self.transition.costs * infos['time_outs'].unsqueeze(1).to(self.device))
         # Record the transition

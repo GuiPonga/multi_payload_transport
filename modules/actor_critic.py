@@ -197,7 +197,7 @@ class ActorCriticBarlowTwins(nn.Module):
         self.history_encoder = StateHistoryEncoder(activation, num_prop, num_hist, 16)
 
         # #MlpBarlowTwinsActor
-        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop-3,
+        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop, # num_prop=num_prop-3,
                                       num_hist=5,
                                       num_actions=num_actions,
                                       actor_dims=[512,256,128],
@@ -272,8 +272,11 @@ class ActorCriticBarlowTwins(nn.Module):
         # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)
         
         # 和上面相比，除去了linear velocity，因为linear velocity在deploy的时候其实是不知道的
-        obs_prop = obs[:, 3:self.num_prop]
-        obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)[:,:,3:]
+        obs_prop = obs[:, :self.num_prop] #obs_prop = obs[:, 3:self.num_prop]
+        print(f'run')
+        #TODO: Investigate the shape of obs (obs somehow does not include history)
+        print(f'debug00: {obs[:, -self.num_hist*self.num_prop:].shape}')
+        obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop) # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)[:,:,3:]
         mean = self.actor_teacher_backbone(obs_prop,obs_hist)
         return mean
         
@@ -327,7 +330,7 @@ class ActorCriticBarlowTwins(nn.Module):
         # priv = torch.cat([contact,vel],dim=-1)
         priv = obs_hist[:,-1,:3]
 
-        loss = self.actor_teacher_backbone.BarlowTwinsLoss(obs_prop,obs_hist[:,:,3:],priv,5e-3)
+        loss = self.actor_teacher_backbone.BarlowTwinsLoss(obs_prop,obs_hist[:,:,:],priv,5e-3) # loss = self.actor_teacher_backbone.BarlowTwinsLoss(obs_prop,obs_hist[:,:,3:],priv,5e-3)
         # loss = self.actor_teacher_backbone.SimSiamLoss(obs_prop,obs_hist[:,:,3:],priv,scan)
         # loss = self.actor_teacher_backbone.VaeLoss(obs_prop,obs_hist[:,:,3:],priv,scan)
         # loss = self.actor_teacher_backbone.VaeLoss(obs_prop,obs_hist[:,:,3:],priv)
@@ -341,14 +344,18 @@ class ActorCriticBarlowTwins(nn.Module):
     def save_torch_jit_policy(self,path,device):
         self.actor_teacher_backbone.eval()
 
-        obs_demo_input = torch.randn(1,self.num_prop-3).half().to(device)
-        hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3).half().to(device)
+        # obs_demo_input = torch.randn(1,self.num_prop-3).half().to(device)
+        # hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3).half().to(device)
+        obs_demo_input = torch.randn(1,self.num_prop).half().to(device)
+        hist_demo_input = torch.randn(1,self.num_hist,self.num_prop).half().to(device)
         model_jit = torch.jit.trace(self.actor_teacher_backbone,(obs_demo_input,hist_demo_input))
         model_jit.save(path)
     
     def save_torch_onnx_policy(self,path):
         self.actor_teacher_backbone.eval()
 
+        #obs_demo_input = torch.randn(1,self.num_prop-3)
+        #hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3)
         obs_demo_input = torch.randn(1,self.num_prop-3)
         hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3)
         # onnx_program = torch.onnx.dynamo_export(self.actor_teacher_backbone, (obs_demo_input,hist_demo_input))

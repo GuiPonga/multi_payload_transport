@@ -98,7 +98,8 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 4096
+        num_envs = 8 # 4992 # total number of robots
+        num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
         This could represent, for example, 187 distance measurements in a scan of the environment.
@@ -115,7 +116,7 @@ class Go2Config(BaseConfig):
         '''
         Explanation: Defines the number of proprioceptive observations (sensory data from the robot’s internal state, like joint angles or velocities.
         '''
-        n_proprio = 45 + 3
+        n_proprio = 45 #+ 3
         '''
         Explanation: Specifies the length of the observation history, 
         meaning the robot considers the past $history_len$ time steps of proprioceptive data. This helps capture temporal patterns, like motion trends.
@@ -125,9 +126,13 @@ class Go2Config(BaseConfig):
         Explanation: Calculates the total number of observations the RL policy receives.
         '''
         num_observations = n_proprio + n_scan + history_len*n_proprio + n_priv_latent
+        
+        num_highobs = 21
+        num_totalhighobs = num_highobs + num_highobs*history_len
 
         num_privileged_obs = None # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
         num_actions = 12
+        num_high_actions = 3
         env_spacing = 3.  # not used with heightfields/trimeshes 
         send_timeouts = True # send time out information to the algorithm
         episode_length_s = 20 # episode length in seconds
@@ -319,8 +324,7 @@ class Go2Config(BaseConfig):
         实际会使用 format() 方法将 {ROOT_DIR} 替换为实际的根目录路径（ROOT_DIR 是预先定义的全局变量，如项目根目录）
         作用：动态生成绝对路径，避免硬编码，使代码在不同机器上可移植。
         '''
-        # file = '{ROOT_DIR}/resources/go2/urdf/go2.urdf'
-        file = '{ROOT_DIR}/resources/go2/urdf/go2_payload2.urdf'
+        file = '{ROOT_DIR}/assets/urdf/go2_payload2.urdf'
         
         '''
         Names the foot links in the URDF as "foot", used for detecting ground contacts.
@@ -361,7 +365,7 @@ class Go2Config(BaseConfig):
         
         # other default parameters
         disable_gravity = False
-        collapse_fixed_joints = True  # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
+        collapse_fixed_joints = False  # merge bodies connected by fixed joints. Specific fixed joints can be kept by adding " <... dont_collapse="true">
         fix_base_link = False  # fixe the base of the robot
         default_dof_drive_mode = 3  # see GymDofDriveModeFlags (0 is none, 1 is pos tgt, 2 is vel tgt, 3 effort)
         replace_cylinder_with_capsule = True  # replace collision cylinders with capsules, leads to faster/more stable simulation
@@ -441,6 +445,15 @@ class Go2Config(BaseConfig):
             # foot_clearance= -0.01
             # orientation=-0.2
 
+    class highrew():
+        class scales():
+            time_penalty = 1
+            navigation = 1
+            success = 1
+            termination = 1
+            direction = 1
+            
+
 
     '''
     This class configures domain randomization, varying simulation parameters to improve policy robustness.
@@ -514,7 +527,7 @@ class Go2Config(BaseConfig):
     '''
     class depth():
         use_camera = False
-        camera_num_envs = 192 # 192 environments use the camera.
+        camera_num_envs = 8 # 192 environments use the camera.
         camera_terrain_num_rows = 10 # Camera captures a 10x20 grid of terrain heights.
         camera_terrain_num_cols = 20
 
@@ -751,7 +764,7 @@ class Go2PPOCfg(BaseConfig):
         priv_reg_coef_schedual_resume = [0, 0.1, 0, 1]
 
     '''
-    This class configures the neural network architecture for the RL policy.
+    This class configures the neural network architecture for the RL high-level policy.
     '''
     class policy():
         '''
@@ -804,14 +817,14 @@ class Go2PPOCfg(BaseConfig):
         '''
         Specifies 3 cost functions, matching the costs class in config above(position, torque, velocity limits).
         '''
-        num_costs = 3
+        num_costs = 3 #no cost functions in high-level policy training
 
         '''
         teacher_act: Enables teacher actions,  using a pre-trained policy to guide training.
         imi_flag: Enables imitation learning, where the policy learns from demonstrations or a teacher.
         '''
-        teacher_act = True
-        imi_flag = True
+        teacher_act = False
+        imi_flag = False
 
     '''
     This class configures the training loop and experiment settings.
@@ -820,7 +833,7 @@ class Go2PPOCfg(BaseConfig):
         run_name = 'go2_barlowtwins'
         experiment_name = 'rough_go2_constraint'
         policy_class_name = 'ActorCriticBarlowTwins'
-        runner_class_name = 'OnConstraintPolicyRunner'
+        runner_class_name = 'OnConstraintHighPolicyRunner'
         algorithm_class_name = 'NP3O'
         '''
         Sets the maximum number of training iterations to 10,000, defining the training duration.

@@ -84,9 +84,12 @@ class BaseEnv():
         self.num_envs = cfg.env.num_envs  # Number of parallel environments
         # Number of observations per environment
         self.num_obs = cfg.env.num_observations
+        self.num_highobs = cfg.env.num_highobs
+        self.num_totalhighobs = cfg.env.num_totalhighobs
         # Number of privileged observations
         self.num_privileged_obs = cfg.env.num_privileged_obs
         self.num_actions = cfg.env.num_actions  # Number of actions
+        self.num_high_actions = cfg.env.num_high_actions
         self.num_costs = cfg.cost.num_costs  # Number of cost functions
 
         '''
@@ -116,6 +119,11 @@ class BaseEnv():
         '''
         self.cost_buf = torch.zeros(
             self.num_envs, self.num_costs, device=self.device, dtype=torch.float)
+        '''
+        Allocates a tensor highrew_buf for high-level rewards with shape [num_robots_per_env * num_envs] (e.g., [2 * 4096]), initialized to zeros, stored on self.device, with float data type.
+        '''
+        self.highrew_buf = torch.zeros(
+            2 * self.num_envs, device=self.device, dtype=torch.float) # Replace 2 with num_robots_per_env in config
         '''
         Allocates a tensor reset_buf for reset flags with shape [num_envs] (e.g., [4096]), 
         initialized to ones (indicating all environments need resetting initially), stored on self.device, with long (integer) data type. 
@@ -154,7 +162,9 @@ class BaseEnv():
         self.create_sim()
         # Prepares the simulation (self.sim) for execution, initializing internal data structures in Isaac Gym.
         # This is a must for Tensor API used.
+        print('before')
         self.gym.prepare_sim(self.sim)
+        print('after')
 
         # Enables synchronization between the simulation and viewer by default, ensuring the viewer updates with each simulation step.
         self.enable_viewer_sync = cfg.viewer.enable_viewer_sync
