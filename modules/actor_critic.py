@@ -23,13 +23,14 @@ class MlpBarlowTwinsActor(nn.Module):
     def __init__(self,
                  num_prop, # proprioceptive feature
                  num_prop_hist, #
-                 num_hist, # *** Should ask max for clarity but I guess it is either number of historic actions or num of robots in a hunting group
+                 num_hist, 
                  obs_encoder_dims,
                  mlp_encoder_dims, # Dimensions of hidden layers and output layer of the mlp encoder
                  actor_dims, # actor's hidden layer dim
                  latent_dim, # latent's dimension
                  num_actions, # Size of the action vector (6 * number of robots for our task)
                  activation) -> None:
+        
         super(MlpBarlowTwinsActor,self).__init__()
         self.cnt = 0
         self.num_prop = num_prop #  proprioceptive feature

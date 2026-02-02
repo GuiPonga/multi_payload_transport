@@ -234,7 +234,7 @@ class BaseEnv():
     '''
 
     def get_observations(self):
-        return self.obs_buf
+        return self.robot_low_obs_buf   ## Changed to match current low obs buffer
 
     def get_current_height(self):
         return self.current_height

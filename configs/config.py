@@ -459,7 +459,7 @@ class Go2Config(BaseConfig):
 
         class high_scales:
             ## For now the scales are set randomly (need to be looked later on again)
-            navigation = 5.0
+            nevigation = 5.0
             success = 1.0
             termination = 1.0
             direction = 2.5

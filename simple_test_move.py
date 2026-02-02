@@ -17,7 +17,7 @@ if __name__ == '__main__':
     train_cfg = Go2PPOCfg
     
     # Simplified for testing
-    env_cfg.env.num_envs = min(env_cfg.env.num_envs, 1)
+    env_cfg.env.num_envs = 10 #min(env_cfg.env.num_envs, 10)
     env_cfg.terrain.mesh_type = 'plane'
     env_cfg.terrain.curriculum = False
     env_cfg.noise.add_noise = False
@@ -94,10 +94,18 @@ if __name__ == '__main__':
         env.robot_commands[1][:, 2] = 0.0
         
         # Get current observations
-        obs_current_r0, _ = env.get_observations_for_robot(0)
-        obs_current_r1, _ = env.get_observations_for_robot(1)
+        obs_current_r0, _ , high_obs_r0 = env.get_observations_for_robot(0)
+        obs_current_r1, _ , high_obs_r1 = env.get_observations_for_robot(1)
         
         print(f"Frame {i}: obs shape: {obs_current_r0.shape}")  # Should be [10, 45]
+        print(f"Frame {i}: high obs shape: {high_obs_r0.shape}")  # Should be [10, 21]
+
+
+        ### Observing high obs 
+        print('++==++'*50)
+        print(f"High obs robot 0 at frame {i}: ", high_obs_r0)
+        print(f"High obs robot 1 at frame {i}: ", high_obs_r1)
+        print('++==++'*50)
         
         # Initialize history buffers on first frame
         if i == 0:
@@ -148,8 +156,8 @@ if __name__ == '__main__':
             print(f"  Robot 1 position: {env.robot_base_pos[1][0, :3].cpu().numpy()}")
     
     # Cleanup
-    if RECORD_FRAMES:
-        video.release()
-        print("Video saved to: robot_movement.mp4")
+   
+    video.release()
+    print("Video saved to: robot_movement.mp4")
     
     print("Simulation complete!")

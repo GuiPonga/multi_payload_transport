@@ -90,7 +90,7 @@ class MultiRobotGo2Env(BaseEnv):
         self.dt = self.cfg.control.decimation * self.sim_params.dt
         self.obs_scales = self.cfg.normalization.obs_scales
         self.reward_scales = class_to_dict(self.cfg.rewards.scales)
-        self.high_reward_scales = class_to_dict(self.cfg.rewards.high_scales) ## Added for high scales (need to optimize the values tho)
+        self.highrew_scales = class_to_dict(self.cfg.rewards.high_scales) ## Added for high scales (need to optimize the values tho)
         self.cost_scales = class_to_dict(self.cfg.costs.scales)
         self.cost_d_values = class_to_dict(self.cfg.costs.d_values)
         self.command_ranges = class_to_dict(self.cfg.commands.ranges)
@@ -1093,7 +1093,7 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_high_obs_buf[robot_id] = torch.cat([high_obs_buf, self.robot_high_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
             print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
-            print(f'his_buf: {self.robot_low_obs_buf[robot_id].shape}')
+            print(f'his_buf: {self.robot_high_obs_buf[robot_id].shape}')
             
 
 

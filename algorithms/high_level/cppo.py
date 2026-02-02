@@ -9,8 +9,8 @@ from runners.rollout_storage_with_cost import RolloutStorageWithCost
 
 
 class NP3O:
-    actor_critic: ActorCriticBarlowTwins # 核心组件是 ActorCritic 模型，这里指定ActorCriticTransBarlowTwins
-    # 构造函数接收大量算法参数
+    actor_critic: ActorCriticBarlowTwins # 核心组件是 ActorCritic 模型，这里指定ActorCriticTransBarlowTwins (core component is ActorCritic model, here specified as ActorCriticTransBarlowTwins)
+    # 构造函数接收大量算法参数  (# The constructor receives a large number of algorithm parameters)
     def __init__(self,
                  actor_critic,
                  depth_encoder,
@@ -38,21 +38,21 @@ class NP3O:
                  ):
 
 
-        self.device = device # 将传入的设备（CPU或GPU）保存到对象属性。
-        self.desired_kl = desired_kl # 保存期望的KL散度。
-        self.schedule = schedule # 保存学习率调度策略。
-        self.learning_rate = learning_rate # 保存学习率。
+        self.device = device # 将传入的设备（CPU或GPU）保存到对象属性。 (Save the passed device (CPU or GPU) to the object attribute.)
+        self.desired_kl = desired_kl # 保存期望的KL散度。 (desired KL divergence)
+        self.schedule = schedule # 保存学习率调度策略。 (Learning rate scheduling strategy.)
+        self.learning_rate = learning_rate # 保存学习率。 (Learning rate.)
 
         # PPO components
-        self.actor_critic = actor_critic # 将传入的actor_critic对象保存。
-        self.actor_critic.to(self.device) # 将模型移动到指定设备（比如从CPU移到GPU）。
+        self.actor_critic = actor_critic # 将传入的actor_critic对象保存。 ( Save the passed actor_critic object. )
+        self.actor_critic.to(self.device) # 将模型移动到指定设备（比如从CPU移到GPU）。( Move the model to the specified device (e.g., from CPU to GPU). )
         self.storage = None # initialized later # 存储对象先设为None，稍后初始化。
         # self.optimizer = optim.Adam(...): 创建一个Adam优化器，用于更新actor_critic的参数。
         #   self.actor_critic.parameters(): 获取模型的所有可训练参数。
         #   lr=learning_rate: 设置优化器的学习率。
         self.optimizer = optim.Adam(self.actor_critic.parameters(), lr=learning_rate)
 
-        # 检查actor_critic是否有imitation_learning_loss方法（模仿学习损失）； 检查actor_critic是否有属性imi_flag且为True。
+        # 检查actor_critic是否有imitation_learning_loss方法（模仿学习损失）； 检查actor_critic是否有属性imi_flag且为True。(note if the actor_critic has an imitation_learning_loss method; check if actor_critic has attribute imi_flag and it is True.)
         if hasattr(self.actor_critic, 'imitation_learning_loss') and self.actor_critic.imi_flag:
             self.imi_flag = True
             # self.imitation_optimizer = optim.Adam(self.actor_critic.parameters(), lr=1e-3)
@@ -61,7 +61,7 @@ class NP3O:
             self.imi_flag = False
             print('running with imi loss off')
 
-        self.imi_weight = 1 # 设置模仿学习的权重为1（稍后可调整）。
+        self.imi_weight = 1 # 设置模仿学习的权重为1（稍后可调整）。 (Set the weight for imitation learning to 1 (can be adjusted later).)
 
         # self.imitation_params_list = list(self.actor_critic.actor_student_backbone.parameters())
         # self.imitation_optimizer = optim.Adam(self.imitation_params_list, lr=3e-4)
@@ -116,6 +116,8 @@ class NP3O:
                 obs: Actor的输入观测。
                 critic_obs: Critic的输入观测。
                 info: 额外信息（这里未使用）。
+
+            
         '''
         # if critic_obs.shape == obs.shape:
         #     print("critic_obs == obs is True")
