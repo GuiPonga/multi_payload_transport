@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Videos/media
+*.mp4
+*.mov
+*.avi
+*.mp3
+*.wav
+
+## Others
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
