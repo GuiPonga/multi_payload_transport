@@ -64,9 +64,8 @@ class RolloutStorageWithCost:
         self.privileged_obs_shape = privileged_obs_shape
         self.actions_shape = actions_shape
 
-        # print('obs_shape: ',obs_shape) #762
         # Core
-        self.observations = torch.zeros(num_transitions_per_env, num_envs, *obs_shape, device=self.device) #[24, 3096, 762]
+        self.observations = torch.zeros(num_transitions_per_env, num_envs, *obs_shape, device=self.device)
 
         if privileged_obs_shape[0] is not None:
             self.privileged_observations = torch.zeros(num_transitions_per_env, num_envs, *privileged_obs_shape, device=self.device)
@@ -108,12 +107,15 @@ class RolloutStorageWithCost:
         '''
         if self.step >= self.num_transitions_per_env: # Check overflow: Ensures the buffer isn’t full (i.e., step < num_transitions_per_env).
             raise AssertionError("Rollout buffer overflow")
-        # print("transition.observations.shape: ",transition.observations.shape)
-        # print("self.observations.shape: ",self.observations.shape)
         self.observations[self.step].copy_(transition.observations)
+        print(transition.critic_observations.shape)
         if self.privileged_observations is not None: self.privileged_observations[self.step].copy_(transition.critic_observations)
         self.actions[self.step].copy_(transition.actions)
         self.rewards[self.step].copy_(transition.rewards.view(-1, 1))
+        print(transition.costs.shape)
+        print(transition.dones.view(-1, 1).shape)
+        print(self.step)
+        print(self.dones.shape)
         self.costs[self.step].copy_(transition.costs)
         self.dones[self.step].copy_(transition.dones.view(-1, 1))
         self.values[self.step].copy_(transition.values)

@@ -82,13 +82,14 @@ class BaseEnv():
         Initializes environment parameters from the configuration (cfg):
         '''
         self.num_envs = cfg.env.num_envs  # Number of parallel environments
-        self.num_robots = cfg.env.num_robots
-        self.num_games = cfg.env.num_envs // cfg.env.num_robots
         # Number of observations per environment
         self.num_obs = cfg.env.num_observations
+        self.num_highobs = cfg.env.num_highobs
+        self.num_totalhighobs = cfg.env.num_totalhighobs
         # Number of privileged observations
         self.num_privileged_obs = cfg.env.num_privileged_obs
         self.num_actions = cfg.env.num_actions  # Number of actions
+        self.num_high_actions = cfg.env.num_high_actions
         self.num_costs = cfg.cost.num_costs  # Number of cost functions
 
         '''
@@ -119,6 +120,11 @@ class BaseEnv():
         self.cost_buf = torch.zeros(
             self.num_envs, self.num_costs, device=self.device, dtype=torch.float)
         '''
+        Allocates a tensor highrew_buf for high-level rewards with shape [num_robots_per_env * num_envs] (e.g., [2 * 4096]), initialized to zeros, stored on self.device, with float data type.
+        '''
+        self.highrew_buf = torch.zeros(
+            2 * self.num_envs, device=self.device, dtype=torch.float) # Replace 2 with num_robots_per_env in config
+        '''
         Allocates a tensor reset_buf for reset flags with shape [num_envs] (e.g., [4096]), 
         initialized to ones (indicating all environments need resetting initially), stored on self.device, with long (integer) data type. 
         '''
@@ -130,16 +136,12 @@ class BaseEnv():
         '''
         self.episode_length_buf = torch.zeros(
             self.num_envs, device=self.device, dtype=torch.long)
-        self.game_length_buf = torch.ones(
-            self.num_games, device=self.device, dtype=torch.long)
         '''
         Allocates a tensor time_out_buf for tracking timeouts with shape [num_envs] (e.g., [4096]), initialized to zeros (False), stored on self.device, with bool data type. 
         This indicates whether an environment has reached the maximum episode length.
         '''
         self.time_out_buf = torch.zeros(
             self.num_envs, device=self.device, dtype=torch.bool)
-        self.game_out_buf = torch.ones(
-            self.num_games, device=self.device, dtype=torch.bool)
         '''
         Conditionally allocates a tensor privileged_obs_buf for privileged observations:
         If num_privileged_obs is defined (not None), creates a tensor with shape [num_envs, num_privileged_obs] (e.g., [4096, n_priv_latent]), initialized to zeros, stored on self.device, with float data type.
@@ -160,13 +162,15 @@ class BaseEnv():
         self.create_sim()
         # Prepares the simulation (self.sim) for execution, initializing internal data structures in Isaac Gym.
         # This is a must for Tensor API used.
+        print('before')
         self.gym.prepare_sim(self.sim)
+        print('after')
 
         # Enables synchronization between the simulation and viewer by default, ensuring the viewer updates with each simulation step.
         self.enable_viewer_sync = cfg.viewer.enable_viewer_sync
         # Initializes the viewer attribute as None. This will store the viewer object if rendering is enabled.
         self.viewer = None
-        self.draw_goal = False
+
         '''
         Checks if the simulation is not headless (i.e., rendering is enabled). If headless is False, the following block sets up the viewer and keyboard controls.
         '''
@@ -224,7 +228,7 @@ class BaseEnv():
         self.lookat_vec: Defines a tensor for the camera’s offset from the robot’s position ([-0, 2, 1] meters), 
         stored on self.device, with requires_grad=False to exclude it from gradient computations.
         '''
-        self.free_cam = True
+        self.free_cam = False
         self.lookat_id = 0
         self.lookat_vec = torch.tensor(
             [-0, 2, 1], requires_grad=False, device=self.device)
@@ -235,9 +239,6 @@ class BaseEnv():
 
     def get_observations(self):
         return self.robot_low_obs_buf   ## Changed to match current low obs buffer
-
-    def get_current_height(self):
-        return self.current_height
 
     '''
     Implements the get_privileged_observations method, returning the privileged_obs_buf tensor (or None if not used).

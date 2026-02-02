@@ -5,6 +5,7 @@ Stephen Brawner (brawner@gmail.com)
      For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
 <robot
   name="go2_payload2">
+  name="go2_payload2">
 
   <!-- Box representing the Payload -->
   <!--If you change the height (z size) of payload, you also need to change payload_joint1_ball's z origin to height/2-->
@@ -146,7 +147,7 @@ Stephen Brawner (brawner@gmail.com)
     </collision>
   </link>
 
-  <joint name="robot_joint_fixed" type="fixed" dont_collapse="true">
+  <joint name="robot_joint_fixed" type="fixed">
     <parent link="robot_connector_pivot_z"/>
     <child link="base"/>
     <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->
@@ -1443,7 +1444,7 @@ Stephen Brawner (brawner@gmail.com)
     </collision>
   </link>
 
-  <joint name="robot_joint_fixed_r1" type="fixed" dont_collapse="True">
+  <joint name="robot_joint_fixed_r1" type="fixed">
     <parent link="robot_connector_pivot_z_r1"/>
     <child link="base_r1"/>
     <!--z = - radius of joint rotation = - (Height of robot's base + connector's length) = - (0.057 + 0.04) = -0.097-->

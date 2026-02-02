@@ -23,8 +23,8 @@ class NP3O:
                  gamma=0.998,
                  lam=0.95,
                  value_loss_coef=1.0,
-                 cost_value_loss_coef=1.0,
-                 cost_viol_loss_coef=1.0,
+                 cost_value_loss_coef=0.0, 
+                 cost_viol_loss_coef=0.0, #Cost coefs set to 0 to disable cost loss
                  entropy_coef=0.0,
                  learning_rate=1e-3,
                  max_grad_norm=1.0,
@@ -66,6 +66,7 @@ class NP3O:
         # self.imitation_params_list = list(self.actor_critic.actor_student_backbone.parameters())
         # self.imitation_optimizer = optim.Adam(self.imitation_params_list, lr=3e-4)
         self.transition = RolloutStorageWithCost.Transition() # 创建一个Transition对象，用于临时存储一步的交互数据（动作、奖励等）。
+
         # PPO parameters 将传入的参数保存到对象属性，比如clip_param、gamma等，这些在训练中会用到。
         self.clip_param = clip_param
         self.num_learning_epochs = num_learning_epochs
@@ -119,28 +120,16 @@ class NP3O:
 
             
         '''
-        # if critic_obs.shape == obs.shape:
-        #     print("critic_obs == obs is True")
-        # else:
-        #     print("critic_obs == obs is False")
-        # print('obs shape in act:',obs.shape)
-        # print('critic_obs shape in act:',critic_obs.shape)
-            
         if self.actor_critic.is_recurrent:
             self.transition.hidden_states = self.actor_critic.get_hidden_states()
         self.transition.actions = self.actor_critic.act(obs).detach() # 用Actor生成动作（这里是从distribution里面sample的），并脱离计算图（.detach()）。 注意这里是用的act_teacher,代码上来看是纯pripro(包括历史的pripro)
         self.transition.values = self.actor_critic.evaluate(critic_obs).detach() # 用Critic评估状态价值。这里才用到了地形等特权信息。
-        # maximize value while make sure cost is less than certain threshold
         self.transition.cost_values = self.actor_critic.evaluate_cost(critic_obs).detach() # 评估成本价值。
         self.transition.actions_log_prob = self.actor_critic.get_actions_log_prob(self.transition.actions).detach() # 计算动作的对数概率。
         self.transition.action_mean = self.actor_critic.action_mean.detach() # 保存动作分布的均值。
         self.transition.action_sigma = self.actor_critic.action_std.detach() # 保存动作分布的标准差。
         # 保存输入的观测。
         self.transition.observations = obs
-        # print('obs shape in act:',obs.shape)
-        
-        # print('transition observations shape in act:',self.transition.observations.shape)
-        
         self.transition.critic_observations = critic_obs
 
         return self.transition.actions
@@ -159,6 +148,10 @@ class NP3O:
         self.transition.dones = dones
         # Bootstrapping on time outs
         if 'time_outs' in infos:
+            print(infos['time_outs'].shape)
+            print(infos['time_outs'].unsqueeze(1).shape)
+            print(self.transition.values.shape)
+            print(self.transition.rewards.shape)
             self.transition.rewards += self.gamma * torch.squeeze(self.transition.values * infos['time_outs'].unsqueeze(1).to(self.device), 1)
             self.transition.costs += self.gamma * (self.transition.costs * infos['time_outs'].unsqueeze(1).to(self.device))
         # Record the transition
@@ -182,7 +175,6 @@ class NP3O:
                 old_actions_log_prob_batch: 旧策略的动作对数概率。
                 advantages_batch: 优势（预期收益）。
         '''
-        # find the Pr ratio between the new policy and the old policy
         ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch)) # 计算新旧策略的比率。
         surrogate = -torch.squeeze(advantages_batch) * ratio # 计算未裁剪的损失
         surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(ratio, 1.0 - self.clip_param,
@@ -339,7 +331,7 @@ class NP3O:
                 if self.imi_flag:
                     imitation_loss = self.actor_critic.imitation_learning_loss(obs_batch,self.imi_weight)
 
-                    loss = main_loss + combine_value_loss + entropy_loss + imitation_loss # barlow twins loss
+                    loss = main_loss + combine_value_loss + entropy_loss + imitation_loss
                 else:
                     loss = main_loss + combine_value_loss + entropy_loss
 
