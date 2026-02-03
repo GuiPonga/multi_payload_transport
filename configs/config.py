@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 8 # 4992 # total number of robots
+        num_envs = 16 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -450,7 +450,8 @@ class Go2Config(BaseConfig):
             time_penalty = 1
             navigation = 1
             success = 1
-            termination = 1
+            #termination = 1
+            direction_to_target = 1.0
             direction = 1
             
 
@@ -460,6 +461,7 @@ class Go2Config(BaseConfig):
             success = 1.0
             termination = 1.0
             direction = 2.5
+            
             time_penalty = -0.1
 
 
@@ -535,7 +537,7 @@ class Go2Config(BaseConfig):
     '''
     class depth():
         use_camera = False
-        camera_num_envs = 8 # 192 environments use the camera.
+        camera_num_envs = 40 # 192 environments use the camera.
         camera_terrain_num_rows = 10 # Camera captures a 10x20 grid of terrain heights.
         camera_terrain_num_cols = 20
 
