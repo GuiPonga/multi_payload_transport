@@ -20,7 +20,7 @@ if __name__ == '__main__':
                      sim_params=sim_params,
                      physics_engine=args.physics_engine,
                      #sim_device=args.sim_device,
-                     sim_device='cuda:1',
+                     sim_device='cuda:0',
                      headless=args.headless)
 
     log_root = os.path.join(ROOT_DIR, 'logs', Go2PPOCfg.runner.experiment_name)

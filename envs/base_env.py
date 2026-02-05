@@ -238,7 +238,7 @@ class BaseEnv():
     '''
 
     def get_observations(self):
-        return self.obs_buf
+        return self.robot_low_obs_buf   ## Changed to match current low obs buffer
 
     '''
     Implements the get_privileged_observations method, returning the privileged_obs_buf tensor (or None if not used).

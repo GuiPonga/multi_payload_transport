@@ -5,6 +5,7 @@ Stephen Brawner (brawner@gmail.com)
      For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
 <robot
   name="go2_payload2">
+  name="go2_payload2">
 
   <!-- Box representing the Payload -->
   <!--If you change the height (z size) of payload, you also need to change payload_joint1_ball's z origin to height/2-->

@@ -15,14 +15,21 @@ Some notes:
 
 class MlpBarlowTwinsActor(nn.Module):
     def __init__(self,
+<<<<<<< HEAD
+                 num_prop, # proprioceptive feature
+                 num_prop_hist, #
+                 num_hist, 
+=======
                  num_prop,
                  num_hist,
+>>>>>>> main
                  obs_encoder_dims,
                  mlp_encoder_dims,
                  actor_dims,
                  latent_dim,
                  num_actions,
                  activation) -> None:
+        
         super(MlpBarlowTwinsActor,self).__init__()
         self.num_prop = num_prop
         self.num_hist = num_hist
