@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 16 # 4992 # total number of robots
+        num_envs = 4096 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -263,6 +263,14 @@ class Go2Config(BaseConfig):
         Note: when deploying on real robots, remember to add this filter if used in training.
         '''
         use_filter = True
+
+    '''
+    This class configures the target position for payload transportation task
+    '''
+    class targetpos():
+        curriculum = True
+        max_curriculum = 8.0 # max target distance in meters for curriculum learning
+        range = 2.0 # initial target distance in meters for curriculum learning
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -447,14 +455,14 @@ class Go2Config(BaseConfig):
 
     class highrew():
         class scales():
-            time_penalty = 1
-            navigation = 1
-            success = 1
+            time_penalty = 1.0
+            navigation = 8.0
+            success = 1.0
             #termination = 1
             direction_to_target = 1.0
-            direction = 1
+            direction = 2.0
             
-
+        """
         class high_scales:
             ## For now the scales are set randomly (need to be looked later on again)
             nevigation = 5.0
@@ -463,6 +471,7 @@ class Go2Config(BaseConfig):
             direction = 2.5
             
             time_penalty = -0.1
+        """
 
 
     '''
@@ -857,9 +866,9 @@ class Go2PPOCfg(BaseConfig):
         '''
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
-        resume = False
-        resume_path = '' # updated from load_run and chkpt
-        save_interval = 100 # check for potential saves every this many iterations
+        resume = True
+        resume_path = 'logs/rough_go2_constraint/Feb13_00-33-56_go2_barlowtwins/model_2000.pt' # updated from load_run and chkpt
+        save_interval = 250 # check for potential saves every this many iterations
         
     class depth_encoder:
         if_depth = Go2Config.depth.use_camera

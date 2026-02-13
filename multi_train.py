@@ -12,6 +12,8 @@ if __name__ == '__main__':
 
     # Change some configs
     Go2Config.commands.heading_command = False
+    Go2Config.noise.add_noise = False
+    Go2Config.domain_rand.push_robots = False
 
     # make env
     sim_params = {"sim": class_to_dict(Go2Config.sim)}

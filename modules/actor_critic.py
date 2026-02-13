@@ -15,14 +15,9 @@ Some notes:
 
 class MlpBarlowTwinsActor(nn.Module):
     def __init__(self,
-<<<<<<< HEAD
                  num_prop, # proprioceptive feature
-                 num_prop_hist, #
+                 # num_prop_hist,
                  num_hist, 
-=======
-                 num_prop,
-                 num_hist,
->>>>>>> main
                  obs_encoder_dims,
                  mlp_encoder_dims,
                  actor_dims,
@@ -81,6 +76,7 @@ class MlpBarlowTwinsActor(nn.Module):
             ], dim=1)
         b,_,_ = obs_hist_full.size()
         
+        #TODO: may be train this ???
         with torch.no_grad():
             latent = self.mlp_encoder(obs_hist_full[:,5:,:].reshape(b,-1))
             z = self.latent_layer(latent)
@@ -280,9 +276,8 @@ class ActorCriticBarlowTwins(nn.Module):
         
         # 和上面相比，除去了linear velocity，因为linear velocity在deploy的时候其实是不知道的
         obs_prop = obs[:, :self.num_prop] #obs_prop = obs[:, 3:self.num_prop]
-        print(f'run')
         #TODO: Investigate the shape of obs (obs somehow does not include history)
-        print(f'debug00: {obs[:, -self.num_hist*self.num_prop:].shape}')
+        #print(f'debug00: {obs[:, -self.num_hist*self.num_prop:].shape}')
         obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop) # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)[:,:,3:]
         mean = self.actor_teacher_backbone(obs_prop,obs_hist)
         return mean
