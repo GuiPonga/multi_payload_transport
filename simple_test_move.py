@@ -100,15 +100,16 @@ if __name__ == '__main__':
         obs_full_r1, obs_current_r1, _ = env.get_observations_for_robot(1)
         
         print(f"Frame {i}: obs shape: {obs_current_r0.shape}")  # Should be [10, 45]
-        print(f"Frame {i}: high obs shape: {high_obs_r0.shape}")  # Should be [10, 21]
+        #print(f"Frame {i}: high obs shape: {high_obs_r0.shape}")  # Should be [10, 21]
 
 
+        """
         ### Observing high obs 
         print('++==++'*50)
         print(f"High obs robot 0 at frame {i}: ", high_obs_r0)
         print(f"High obs robot 1 at frame {i}: ", high_obs_r1)
         print('++==++'*50)
-        
+        """
         # Initialize history buffers on first frame
         if i == 0:
             for robot_id, obs in [(0, obs_current_r0), (1, obs_current_r1)]:

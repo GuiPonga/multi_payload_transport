@@ -157,14 +157,8 @@ class OnConstraintHighPolicyRunner:
         ep_infos = [] # 存储回合信息
         rewbuffer = deque(maxlen=100) # 奖励缓冲区，最多存 100 个。
         lenbuffer = deque(maxlen=100) # 回合长度缓冲区，最多存 100 个。
-        successbuffer = deque(maxlen=100) # 成功率缓冲区，最多存 100 个。
         cur_reward_sum = torch.zeros(self.env.num_robots_per_env * self.env.num_envs, dtype=torch.float, device=self.device) # 当前奖励和，初始化为零向量。 (English: current reward sum, initialized as zero vector.)
         cur_episode_length = torch.zeros(self.env.num_robots_per_env * self.env.num_envs, dtype=torch.float, device=self.device) # 当前回合长度，初始化为零向量。 (English: current episode length, initialized as zero vector.)
-        cur_success = torch.zeros(self.env.num_robots_per_env * self.env.num_envs, dtype=torch.long, device=self.device) # 当前回合是否成功。
-        
-        # Per-environment success tracking for curriculum
-        env_success_counts = torch.zeros(self.env.num_envs, dtype=torch.long, device=self.device)
-        env_episode_counts = torch.zeros(self.env.num_envs, dtype=torch.long, device=self.device)
 
         tot_iter = self.current_learning_iteration + num_learning_iterations # 计算总迭代次数。
         # self.act_shed,self.imi_shed,self.lag_shed = hard_phase_schedualer(max_iters=tot_iter,
@@ -241,25 +235,14 @@ class OnConstraintHighPolicyRunner:
                             ep_infos.append(infos['episode'])
                         cur_reward_sum += rewards
                         cur_episode_length += 1
-                        cur_success += torch.tensor(self.env.success_buf.repeat(self.env.num_robots_per_env), device=self.device, dtype=torch.long)
+                        
                         new_ids = (dones > 0).nonzero(as_tuple=False) # new_ids: 找到已完成的回合。
                         # 将完成的回合的奖励和长度添加到缓冲区。
                         rewbuffer.extend(cur_reward_sum[new_ids][:, 0].cpu().numpy().tolist()) 
-                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().numpy().tolist()) 
-                        successbuffer.extend(cur_success[new_ids][:, 0].cpu().numpy().tolist())
-                        
-                        # Track per-environment success for curriculum (map robot indices back to env indices)
-                        env_ids_from_dones = new_ids % self.env.num_envs  # Get environment IDs (0 to num_envs-1)
-                        for idx, env_id in enumerate(env_ids_from_dones):
-                            env_id = env_id.item()
-                            env_episode_counts[env_id] += 1
-                            if cur_success[new_ids[idx]].item() > 0:
-                                env_success_counts[env_id] += 1
-                        
+                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().numpy().tolist())    
                         # 重置完成的回合的奖励和和长度。
                         cur_reward_sum[new_ids] = 0
                         cur_episode_length[new_ids] = 0
-                        cur_success[new_ids] = 0
                 # 计算 rollout 时间。
                 stop = time.time()
                 collection_time = stop - start
@@ -277,22 +260,12 @@ class OnConstraintHighPolicyRunner:
             # 更新算法，返回各种损失和观测批次的最小最大值。(Eng;lish: Update the algorithm, returning various losses and min/max of observation batches.)
             mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss, mean_imitation_loss,obs_batch_min,obs_batch_max = self.alg.update()
             
+            success_rate =self.env.success_counter.micro_avg()
             print(f'Success Rate: {self.env.success_counter.micro_avg()}')
-
-            if it % 10 == 0:
+            if success_rate > 0.5:
                 # Update target position curriculum based on per-environment success rate
-                env_success_rates = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device)
-                valid_envs = env_episode_counts > 0
-                env_success_rates[valid_envs] = env_success_counts[valid_envs].float() / env_episode_counts[valid_envs].float()
+                print(f'Target Position Range has been updated, New Range: {self.env._update_targetpos_curriculum()}')
                 
-                # Call curriculum update only for envs with success rate > 0.5
-                good_performance = (env_success_rates > 0.5) & valid_envs
-                update_env_ids = torch.arange(self.env.num_envs, device=self.device)[good_performance]
-                if len(update_env_ids) > 0:
-                    self.env._update_targetpos_curriculum(update_env_ids)
-                    # Reset counters for updated environments
-                    env_success_counts[good_performance] = 0
-                    env_episode_counts[good_performance] = 0
             
             # 计算学习时间
             stop = time.time()
@@ -314,7 +287,6 @@ class OnConstraintHighPolicyRunner:
     # locs: 局部变量字典。
     # width: 打印宽度。
     # pad: 填充宽度。
-    #TODO Log the success rate and reward over episodes
     def log(self, locs, width=80, pad=35):
         '''
         更新总时间步。
@@ -369,18 +341,11 @@ class OnConstraintHighPolicyRunner:
             self.writer.add_scalar('Train/mean_reward/time', statistics.mean(locs['rewbuffer']), self.tot_time)
             self.writer.add_scalar('Train/mean_episode_length/time', statistics.mean(locs['lenbuffer']), self.tot_time)
         
-        # 如果有成功率数据，记录成功率。
-        if len(locs['successbuffer']) > 0:
-            success_rate = statistics.mean(locs['successbuffer'])
-            self.writer.add_scalar('Train/success_rate', success_rate, locs['it'])
-            self.writer.add_scalar('Train/success_rate/time', success_rate, self.tot_time)
-
         # 创建迭代进度字符串（加粗显示）
         str = f" \033[1m Learning iteration {locs['it']}/{self.current_learning_iteration + locs['num_learning_iterations']} \033[0m "
 
         # 根据是否有奖励数据，创建格式化的日志字符串。
         if len(locs['rewbuffer']) > 0:
-            success_rate = statistics.mean(locs['successbuffer']) if len(locs['successbuffer']) > 0 else 0.0
             log_string = (f"""{'#' * width}\n"""
                           f"""{str.center(width, ' ')}\n\n"""
                           f"""{'Computation:':>{pad}} {fps:.0f} steps/s (collection: {locs[
@@ -392,8 +357,7 @@ class OnConstraintHighPolicyRunner:
 
                           f"""{'Mean action noise std:':>{pad}} {mean_std.item():.2f}\n"""
                           f"""{'Mean reward:':>{pad}} {statistics.mean(locs['rewbuffer']):.2f}\n"""
-                          f"""{'Mean episode length:':>{pad}} {statistics.mean(locs['lenbuffer']):.2f}\n"""
-                          f"""{'Success rate:':>{pad}} {success_rate:.2%}\n""")
+                          f"""{'Mean episode length:':>{pad}} {statistics.mean(locs['lenbuffer']):.2f}\n""")
         else:
             log_string = (f"""{'#' * width}\n"""
                           f"""{str.center(width, ' ')}\n\n"""

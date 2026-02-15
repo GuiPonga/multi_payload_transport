@@ -432,19 +432,17 @@ class MultiRobotGo2Env(BaseEnv):
 
         # Target Position
         self.target_range = self.cfg.targetpos.range
-        self.min_range = self.cfg.targetpos.range * 0.5
-        self.command_target_world = self.root_states[:, 0:3].clone() #TODO: Change to actual command
-        # magnitudes in [1, 2)
-        off_mag = torch_rand_float(self.min_range, self.target_range, (self.command_target_world.shape[0], 2), device=self.device)  # (N, 2)
-        # signs in {-1, +1} using randint
-        sign = (torch.randint(0, 2, (self.command_target_world.shape[0], 2), device=self.device).to(self.command_target_world.dtype) * 2.0) - 1.0
-        offset = off_mag * sign
-        self.command_target_world[:, 0:2] += offset
+        self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device)
+        self.command_target_world[:, 0:2] = self.root_states[:, 0:2]
+        target_offsets = torch_rand_float(-self.target_range, self.target_range, (self.command_target_world.shape[0], 2), device=self.device)  # (N, 2)
+        self.command_target_world[:, 0:2] += target_offsets
         print(f'Initial command target (world): {self.command_target_world}')
         print(f'Initial root position: {self.root_states[:, 0:3]}')
 
+        relative_vector = self.command_target_world.clone()
+        relative_vector[:, :2] -= self.root_states[:, 0:2]
         self.target_pos_root = quat_rotate_inverse(
-                self.root_quat, self.command_target_world - self.root_states[:, 0:3]) #Apply quaternion
+                self.root_quat, relative_vector) #Apply quaternion
 
         ## Something for distance tracking (like in terms of payload positions to the goal positions)
         self.last_payload_dist = torch.zeros(self.num_envs, device=self.device)
@@ -1618,6 +1616,9 @@ class MultiRobotGo2Env(BaseEnv):
         self._reset_dofs(env_ids)
         self._reset_root_states(env_ids)
         self._resample_commands(env_ids)
+
+        # reset the target position
+        self._reset_target_position(env_ids)
         
         # reset buffers
         for robot_id in range(self.num_robots_per_env):
@@ -1736,6 +1737,19 @@ class MultiRobotGo2Env(BaseEnv):
             # Set small commands to zero
             self.robot_commands[robot_id][env_ids, :2] *= (
                 torch.norm(self.robot_commands[robot_id][env_ids, :2], dim=1) > 0.1).unsqueeze(1)
+            
+    def _reset_target_position(self, env_ids):
+        """Reset target position for specified environments"""
+        self.command_target_world[env_ids, 0:2] = self.root_states[env_ids, 0:2]
+        target_offsets = torch_rand_float(-self.target_range, self.target_range, (len(env_ids), 2), device=self.device)  # (N, 2)
+        self.command_target_world[env_ids, 0:2] += target_offsets
+
+        relative_vector = self.command_target_world.clone()
+        relative_vector[env_ids, :2] -= self.root_states[env_ids, 0:2]
+        self.target_pos_root[env_ids, :] = quat_rotate_inverse(
+                self.root_quat[env_ids, :], relative_vector[env_ids, :]) #Apply quaternion
+        print(f"New target positions (world frame) for envs {env_ids}: {self.command_target_world[env_ids, 0:2]}")
+        
 
     # ================ DOMAIN RANDOMIZATION - COMPLETE ================
     def _push_robots(self):
@@ -1898,11 +1912,11 @@ class MultiRobotGo2Env(BaseEnv):
             self.command_ranges["lin_vel_y"][1] = np.clip(self.command_ranges["lin_vel_y"][1] + 0.1, 
                                                          0., self.cfg.commands.max_lat_curriculum)
             
-    def _update_targetpos_curriculum(self, env_ids):
+    def _update_targetpos_curriculum(self):
         """Update target position curriculum based on success rate"""
         if self.target_range < self.cfg.targetpos.max_curriculum:
-            self.target_range += 1.0
-            self.min_range += 0.5
+            self.target_range += 0.2
+        return self.target_range #Updated target range is returned for logging purposes
 
     # ================ UTILITY FUNCTIONS ================
     def reindex(self,tensor):

@@ -269,7 +269,7 @@ class Go2Config(BaseConfig):
     '''
     class targetpos():
         curriculum = True
-        max_curriculum = 8.0 # max target distance in meters for curriculum learning
+        max_curriculum = 5.0 # max target distance in meters for curriculum learning
         range = 2.0 # initial target distance in meters for curriculum learning
 
     '''
@@ -455,12 +455,12 @@ class Go2Config(BaseConfig):
 
     class highrew():
         class scales():
-            time_penalty = 1.0
-            navigation = 8.0
-            success = 1.0
+            time_penalty = 0.0
+            navigation = 1.0
+            success = 10.0
             #termination = 1
             direction_to_target = 1.0
-            direction = 2.0
+            direction = 1.0
             
         """
         class high_scales:
@@ -866,7 +866,7 @@ class Go2PPOCfg(BaseConfig):
         '''
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
-        resume = True
+        resume = False
         resume_path = 'logs/rough_go2_constraint/Feb13_00-33-56_go2_barlowtwins/model_2000.pt' # updated from load_run and chkpt
         save_interval = 250 # check for potential saves every this many iterations
         
