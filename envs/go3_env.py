@@ -1554,21 +1554,20 @@ class MultiRobotGo2Env(BaseEnv):
                                 torch.tensor(1000.0, device=self.device), 
                                 torch.tensor(0.0, device=self.device))
         
-        # Bonus for doing it quickly
-        time_bonus = torch.where(
-            self.success_buf,
-            (self.max_episode_length - self.episode_length_buf).float() / self.max_episode_length * 500.0,
-            torch.zeros_like(self.episode_length_buf).float()
-        )
+        # # Bonus for doing it quickly (Seems to me it's kind of contradicting the efficient navigation bt rewarding faster vel for more)
+        # time_bonus = torch.where(
+        #     self.success_buf,
+        #     (self.max_episode_length - self.episode_length_buf).float() / self.max_episode_length * 500.0,
+        #     torch.zeros_like(self.episode_length_buf).float()
+        # )
         
         # Penalty for flipping even if reached target
         payload_pos = self.root_states[:, 0:2]
         target_pos = self.command_target_world[:, 0:2]
         dist_to_target = torch.norm(target_pos - payload_pos, dim=1)
-        position_ok = dist_to_target < self.success_threshold
         
         # Total
-        total_reward = torch.clamp(base_reward + time_bonus, min=0.0)
+        total_reward = torch.clamp(base_reward, min=0.0) # before bonus reward added here
         
         return total_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
 
@@ -2222,16 +2221,34 @@ class MultiRobotGo2Env(BaseEnv):
         self.gym.viewer_camera_look_at(self.viewer, None, cam_pos, cam_target)
 
     # ================ CURRICULUM FUNCTIONS ================
+    # def _update_terrain_curriculum(self, env_ids):
+    #     """Update terrain curriculum for multi-robot"""
+    #     if not self.init_done:
+    #         return
+        
+    #     # Use robot 0 for distance calculation
+    #     distance = torch.norm(self.root_states[env_ids, :2] - self.env_origins[env_ids, :2], dim=1)
+    #     move_up = distance > self.terrain.env_length / 2
+    #     move_down = (distance < torch.norm(self.robot_commands[0][env_ids, :2], dim=1) * 
+    #                 self.max_episode_length_s * 0.5) * ~move_up
+        
+    #     self.terrain_levels[env_ids] += 1 * move_up - 1 * move_down
+    #     self.terrain_levels[env_ids] = torch.where(
+    #         self.terrain_levels[env_ids] >= self.max_terrain_level,
+    #         torch.randint_like(self.terrain_levels[env_ids], self.max_terrain_level),
+    #         torch.clip(self.terrain_levels[env_ids], 0))
+        
+    #     self.env_origins[env_ids] = self.terrain_origins[self.terrain_levels[env_ids], self.terrain_types[env_ids]]
+
+
+    
     def _update_terrain_curriculum(self, env_ids):
-        """Update terrain curriculum for multi-robot"""
         if not self.init_done:
             return
         
-        # Use robot 0 for distance calculation
-        distance = torch.norm(self.root_states[env_ids, :2] - self.env_origins[env_ids, :2], dim=1)
-        move_up = distance > self.terrain.env_length / 2
-        move_down = (distance < torch.norm(self.robot_commands[0][env_ids, :2], dim=1) * 
-                    self.max_episode_length_s * 0.5) * ~move_up
+        # Promote on success, demote on timeout without success
+        move_up = self.success_buf[env_ids]
+        move_down = self.time_out_buf[env_ids] & ~self.success_buf[env_ids]
         
         self.terrain_levels[env_ids] += 1 * move_up - 1 * move_down
         self.terrain_levels[env_ids] = torch.where(
@@ -2239,8 +2256,8 @@ class MultiRobotGo2Env(BaseEnv):
             torch.randint_like(self.terrain_levels[env_ids], self.max_terrain_level),
             torch.clip(self.terrain_levels[env_ids], 0))
         
-        self.env_origins[env_ids] = self.terrain_origins[self.terrain_levels[env_ids], self.terrain_types[env_ids]]
-
+        self.env_origins[env_ids] = self.terrain_origins[
+            self.terrain_levels[env_ids], self.terrain_types[env_ids]]
 
     def _update_command_curriculum(self, env_ids):
         """Update command curriculum for multi-robot"""
