@@ -13,6 +13,7 @@ from envs.base_env import BaseEnv
 from utils.terrain import Terrain
 from utils.helpers import quat_apply_yaw, wrap_to_pi, get_scale_shift, random_quat
 from utils.helpers import class_to_dict
+from utils.success_counter import SuccessMeter
 import torchvision
 import cv2
 
@@ -40,6 +41,7 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Multi-robot specific configuration
         self.num_robots_per_env = 2
+        self.num_highobs = self.cfg.env.num_highobs
         
         # CRITICAL: DOF indices based on actual URDF structure
         # Total 30 DOFs: [0-2] payload_r0, [3-14] robot0, [15-17] payload_r1, [18-29] robot1
@@ -430,11 +432,18 @@ class MultiRobotGo2Env(BaseEnv):
         print(f"  Rigid body states shape: {self.rigid_body_states.shape}")
 
         # Target Position
-        self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device) #TODO: Change to actual command
-        self.command_target_world[:, 0] = 3.0 + torch.rand(self.num_envs, device=self.device) * 5.0
+        self.target_range = self.cfg.targetpos.range
+        self.command_target_world = torch.zeros(self.num_envs, 3, device=self.device)
+        self.command_target_world[:, 0:2] = self.root_states[:, 0:2]
+        target_offsets = torch_rand_float(-self.target_range, self.target_range, (self.command_target_world.shape[0], 2), device=self.device)  # (N, 2)
+        self.command_target_world[:, 0:2] += target_offsets
+        print(f'Initial command target (world): {self.command_target_world}')
+        print(f'Initial root position: {self.root_states[:, 0:3]}')
 
+        relative_vector = self.command_target_world.clone()
+        relative_vector[:, :2] -= self.root_states[:, 0:2]
         self.target_pos_root = quat_rotate_inverse(
-                self.root_quat, self.command_target_world - self.root_states[:, 0:3]) #Apply quaternion
+                self.root_quat, relative_vector) #Apply quaternion
 
         ## Something for distance tracking (like in terms of payload positions to the goal positions)
         self.last_payload_dist = torch.zeros(self.num_envs, device=self.device)
@@ -562,7 +571,7 @@ class MultiRobotGo2Env(BaseEnv):
         # obs_size should replace 45???
         for robot_id in range(self.num_robots_per_env):
             obs_size = self.cfg.env.n_proprio  ## set to 45
-            high_obs_size = 21 # 3D vectors pointed to the target and carrier
+            high_obs_size = self.num_highobs# 3D vectors pointed to the target and carrier
             self.robot_low_obs_buf[robot_id] = torch.zeros(self.num_envs, 45, device=self.device)
             self.robot_high_obs_buf[robot_id] = torch.zeros(self.num_envs, self.num_highobs, device=self.device)
             
@@ -572,7 +581,7 @@ class MultiRobotGo2Env(BaseEnv):
                     device=self.device)
                 
                 self.robot_high_obs_history_buf[robot_id] = torch.zeros(
-                    self.num_envs, self.cfg.env.history_len, 21,
+                    self.num_envs, self.cfg.env.history_len, self.num_highobs,
                     device=self.device)
                 
             
@@ -689,7 +698,13 @@ class MultiRobotGo2Env(BaseEnv):
         self.trot_gait = torch.zeros(1, 4, dtype=torch.float, device=self.device)
         self.trot_gait[:, 0] = torch.pi
         self.trot_gait[:, -1] = torch.pi
-        
+
+        self.success_buf = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device) #Success Boolean Tensor buf
+        # self.success_count_buf = torch.zeros(self.num_envs, dtype=torch.int32, device=self.device) #Success Count Tensor buf
+        self.success_counter = SuccessMeter(n_envs=self.num_envs, window=100, device=self.device)
+        self.position_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.stability_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+
         print("\nBuffer initialization complete!")
 
 
@@ -737,6 +752,14 @@ class MultiRobotGo2Env(BaseEnv):
                 actions = self.reindex(actions)
                 clip_actions = self.cfg.normalization.clip_actions
                 self.robot_actions[robot_id] = torch.clip(actions, -clip_actions, clip_actions)
+
+                ## Update high action history
+                high_actions = self.robot_commands[robot_id][:, :3].clone()  # [num_envs, 3] — vx, vy, wz only
+
+                self.robot_high_action_history_buf[robot_id] = torch.roll(
+                    self.robot_high_action_history_buf[robot_id], shifts=-1, dims=1
+                )
+                self.robot_high_action_history_buf[robot_id][:, -1, :] = high_actions
         
         self.global_counter += 1
         self.render()
@@ -784,22 +807,7 @@ class MultiRobotGo2Env(BaseEnv):
             self.extras["depth"] = self.depth_buffer[:, -2]
         else:
             self.extras["depth"] = None
-        
-        # Return observations as dictionary
-        
-        ## Rolling the observation history buffer, keeping the new in the oldest slot
-        """
-        for robot_id in range(self.num_robots_per_env):
-            self.robot_low_obs_history_buf[robot_id] = torch.cat([
-                self.robot_low_obs_history_buf[robot_id][:, 1:].clone(),
-                self.robot_low_obs_buf[robot_id][:, None, :].clone()
-            ], dim=1)   
-        """
-        """
-        obs_dict = {robot_id: self.robot_low_obs_buf[robot_id] 
-                   for robot_id in range(self.num_robots_per_env)}
-        """
-        
+                
         return self.robot_low_obs_buf, None, self.rew_buf, self.cost_buf, self.reset_buf, self.extras, self.robot_high_obs_buf, self.highrew_buf
         
 
@@ -878,6 +886,9 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Update per-robot states
         self._post_physics_step_callback()
+
+        # Check success
+        self.check_success()
         
         # Check termination and compute rewards
         self.check_termination()
@@ -955,11 +966,11 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_last_contacts[robot_id] = contact
         
         # Resample commands
-        env_ids = (self.episode_length_buf % int(
-            self.cfg.commands.resampling_time / self.dt) == 0).nonzero(
-                as_tuple=False).flatten()
-        if len(env_ids) > 0:
-            self._resample_commands(env_ids)
+        # env_ids = (self.episode_length_buf % int(
+        #     self.cfg.commands.resampling_time / self.dt) == 0).nonzero(
+        #         as_tuple=False).flatten()
+        # if len(env_ids) > 0:
+        #     self._resample_commands(env_ids)
         
         # Update heading commands if enabled
         if self.cfg.commands.heading_command:
@@ -1015,21 +1026,23 @@ class MultiRobotGo2Env(BaseEnv):
                 self.robot_low_action_history_buf[robot_id][:, -1]                     # 12
             ), dim=-1)
 
-            print('obs_buf shape before obs history addition:', obs_buf.shape) 
+            #print('obs_buf shape before obs history addition:', obs_buf.shape) 
             
-
+            own_condition = self._get_robot_condition(robot_id)          # [num_envs, 5]
+            partner_condition = self._get_partner_summary(1 - robot_id)  # [num_envs, 10]
             high_obs_buf = torch.cat((
                 self.robot_base_lin_vel[robot_id] * self.obs_scales.lin_vel,        # 3
                 self.robot_base_ang_vel[robot_id] * self.obs_scales.ang_vel,       # 3
                 self.robot_projected_gravity[robot_id],                            # 3
                 self.target_pos_robot[robot_id], # Pointing from the robot to the target position
                 self.robot_carrier_pos[robot_id],
+                self.robot_partner_pos[robot_id], # Pointing from the robot to the other robot position (the frame of reference is the robot)
 
-                #TODO: a vector from the robot to another robot's position (the frame of reference is the robot)
-                self.robot_partner_pos[robot_id], # Pointing from the robot to the other robot position
 
                 ## TODO: How to add history to this buffer? After steps?
-                self.robot_high_action_history_buf[robot_id][:, -1]                # 3 command velocities
+                self.robot_high_action_history_buf[robot_id][:, -1],             # 3 command velocities
+                own_condition,
+                partner_condition
             ), dim = -1)
 
             self.robot_high_obs_buf[robot_id] = high_obs_buf
@@ -1098,10 +1111,61 @@ class MultiRobotGo2Env(BaseEnv):
             self.robot_low_obs_buf[robot_id] = torch.cat([obs_buf, self.robot_low_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
             self.robot_high_obs_buf[robot_id] = torch.cat([high_obs_buf, self.robot_high_obs_history_buf[robot_id].view(self.num_envs, -1)], dim=-1)
 
-            print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
-            print(f'his_buf: {self.robot_high_obs_buf[robot_id].shape}')
+            #print(f'obs_buf: {self.robot_low_obs_buf[robot_id].shape}')
+            #print(f'his_buf: {self.robot_high_obs_buf[robot_id].shape}')
             
+    # Per robot condition signals: These includes things like vel_tracking errors, foot contact ratio, tilt severity, etc. that can be used for reward shaping or auxiliary tasks
+    def _get_robot_condition(self, robot_id):
+        """Just 4 scalar conditions per robots for now
+           1. Velocity tracking error (normalized by command scale): This measures how well the robot's actual velocity matches the commanded velocity, normalized by the magnitude of the command. A high error indicates the robot is struggling to follow commands, which could be due to instability or insufficient control authority.
+           2. Foot contact ratio: This is the ratio of feet in contact with the ground. A low contact ratio indicates the robot is losing footing, which is a sign of instability.
+           3. Tilt severity from projected gravity: This measures how much the robot is tilting
+           4. Angular velocity magnitude (normalized): High angular velocity, especially in the roll and pitch axes, can indicate that the robot is destabilizing or falling. Normalizing it helps to keep this signal in a consistent range for reward shaping or auxiliary tasks.
+        """
+        
+        # 1. Velocity tracking error (normalized by command scale)
+        cmd_vel = self.robot_commands[robot_id][:, :2]  # [num_envs, 2]
+        actual_vel = self.robot_base_lin_vel[robot_id][:, :2]
+        tracking_error = torch.norm(cmd_vel - actual_vel, dim=1) / (
+            torch.norm(cmd_vel, dim=1) + 1e-6)  # relative error [0, inf], clip to [0,1]
+        tracking_error = torch.clamp(tracking_error, 0.0, 1.0)
 
+        # 2. Foot contact ratio
+        contact_ratio = self.robot_contact_filt[robot_id].float().mean(dim=1)  # [0,1]
+
+        # 3. Tilt severity from projected gravity
+        tilt = 1.0 - torch.abs(self.robot_projected_gravity[robot_id][:, 2])  # 0=upright, 1=fallen
+
+        # 4. Angular velocity magnitude (normalized)
+        ang_instability = torch.clamp(
+            torch.norm(self.robot_base_ang_vel[robot_id][:, :2], dim=1) / 2.0, 
+            0.0, 1.0)  # normalize by 2 rad/s
+
+        return torch.stack([
+            tracking_error,   # high = robot struggling to follow commands
+            contact_ratio,    # low = robot losing footing
+            tilt,             # high = robot tilting badly
+            ang_instability   # high = robot destabilizing
+        ], dim=1)  # [num_envs, 4]
+    
+    def _get_partner_summary(self, robot_id):
+        """Aggregate condition of all OTHER robots — scalable to N robots"""
+        partner_conditions = []
+        
+        for other_id in range(self.num_robots_per_env):
+            if other_id == robot_id:
+                continue  # skip self
+                
+            condition = self._get_robot_condition(other_id)  # [num_envs, 4]
+            partner_conditions.append(condition)
+        
+        if len(partner_conditions) == 0:
+            return torch.zeros(self.num_envs, 4, device=self.device)
+        
+        # Aggregate across all partners — mean cause it's simple and makes the partner infromation save easily for scalability
+        partner_stack = torch.stack(partner_conditions, dim=0)  # [num_partners, num_envs, 4]
+        
+        return partner_stack.mean(dim=0)  # [num_envs, 4] — same size regardless of num_robots
 
 
     def get_observations_for_robot(self, robot_id: int) -> torch.Tensor:
@@ -1131,7 +1195,7 @@ class MultiRobotGo2Env(BaseEnv):
         # Split
         current_obs = obs_full[:, :self.num_highobs]  # Current
         history_obs_flat = obs_full[:, self.num_highobs:]  # Flattened history
-        history_obs_3d = history_obs_flat.view(-1, self.cfg.env.history_len, 21)  # Reshape
+        history_obs_3d = history_obs_flat.view(-1, self.cfg.env.history_len, self.num_highobs)  # Reshape
 
             
 
@@ -1139,41 +1203,6 @@ class MultiRobotGo2Env(BaseEnv):
 
 
     # ================ REWARD & COST FUNCTIONS - COMPLETE ================
-    def _prepare_reward_function(self):
-        """Prepare reward functions for multi-robot setup"""
-        # remove zero scales + multiply non-zero ones by dt
-        for key in list(self.reward_scales.keys()):
-            scale = self.reward_scales[key]
-            if scale == 0:
-                self.reward_scales.pop(key) 
-            else:
-                self.reward_scales[key] *= self.dt
-        
-        # prepare list of functions
-        self.reward_functions = []
-        self.reward_names = []
-        
-        for name, scale in self.reward_scales.items():
-            if name == "termination":
-                continue
-            
-            reward_func_name = '_reward_' + name
-            
-            # Check if the reward function exists
-            if hasattr(self, reward_func_name):
-                self.reward_names.append(name)
-                self.reward_functions.append(getattr(self, reward_func_name))
-            else:
-                print(f"Warning: Reward function '{reward_func_name}' not found. Skipping.")
-                # Create a dummy function that returns zeros
-                setattr(self, reward_func_name, lambda: torch.zeros(self.num_envs, device=self.device))
-                self.reward_names.append(name)
-                self.reward_functions.append(getattr(self, reward_func_name))
-
-        # reward episode sums
-        self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
-                            for name in self.reward_scales.keys()}
-    
     def _prepare_high_reward_function(self):
         """Prepare reward functions for multi-robot setup"""
         # remove zero scales + multiply non-zero ones by dt
@@ -1313,6 +1342,50 @@ class MultiRobotGo2Env(BaseEnv):
             dim=1)
         self.time_out_buf = self.episode_length_buf > self.max_episode_length
         self.reset_buf |= self.time_out_buf
+        self.reset_buf |= self.success_buf
+        # Update success rate
+        self.success_counter.update(term_mask=self.reset_buf, success_mask=self.success_buf)
+
+
+    def check_success(self):
+        """Check if the task is successful"""
+        payload_pos = self.root_states[:, 0:2]
+        payload_vel = self.root_states[:, 7:9]
+        target_pos = self.command_target_world[:, 0:2]
+        
+        ## Position : is it closed to target
+        current_dist = torch.norm(target_pos - payload_pos, dim=1)
+        position_ok = current_dist < 0.2  # can be changed for now 0.2 is set which is close enough
+
+        ## Stability: Are both robots stable (not fallen)
+        upright_0 = torch.abs(self.robot_projected_gravity[0][:, 2]) > 0.9
+        upright_1 = torch.abs(self.robot_projected_gravity[1][:, 2]) > 0.9
+        stability_ok = upright_0 & upright_1
+
+        # Motion: Not crashing/moving wildly # Angular velocity should be low
+        ang_vel_0 = torch.norm(self.robot_base_ang_vel[0][:, :2], dim=1) < 1.0
+        ang_vel_1 = torch.norm(self.robot_base_ang_vel[1][:, :2], dim=1) < 1.0
+        stable_motion = ang_vel_0 & ang_vel_1
+        
+        # Contact: Not experiencing extreme forces 
+        max_contact = torch.max(self.contact_forces.view(self.num_envs, -1), dim=1)[0]
+        no_crash = max_contact < 1000.0  # Not hitting too hard
+
+        ## Updating stability timer
+        all_ok = stability_ok & stable_motion & no_crash
+        self.stability_timer = torch.where(
+            all_ok,
+            self.stability_timer + self.dt,
+            torch.zeros_like(self.stability_timer)
+        )
+        stable_long_enough = self.stability_timer > 0.1  # Stable for 0.5 seconds
+
+        self.success_buf = position_ok & stable_long_enough
+        print(f'Current distance to target: {current_dist}')
+        if torch.any(self.success_buf):
+            print(f"Success achieved!")
+    
+        
 
     # ================ REWARD FUNCTIONS ================
     def _reward_tracking_lin_vel(self):
@@ -1421,6 +1494,7 @@ class MultiRobotGo2Env(BaseEnv):
 
     def _reward_termination(self):
         """Terminal reward/penalty"""
+        #self.reset_buf * ~self.time_out_buf * ~self.success_buf (for the high level termination penalty reward)
         return self.reset_buf * ~self.time_out_buf
 
     def _reward_dof_pos_limits(self):
@@ -1436,90 +1510,129 @@ class MultiRobotGo2Env(BaseEnv):
     def _highrew_time_penalty(self):
         """Time penalty to incentivise the robot to finish as fast as possible"""
         return torch.full((self.num_robots_per_env, self.num_envs), -1, dtype=torch.float)
-
-    #TODO: implement the high-level rewards
-    ## High level rewards are computed based on the overall task progress
     
     def _highrew_navigation(self):
+        #TODO: Should be 2D, instead so that robot climbing up stair before going down counts as progress
         """+15 if the distance decrease, -5 otherwise
-        I had some doubt in between either averaging the difference in distance between the robots and target destination for the nearness OR using payload position only relative to the target destination
-        For now I used the payload position only as it makes more sense for the overall task completion
-
-        ## Since the rewards is based on the distance between payload and target, the rewards if computed per robots will have same value per env.
-        ## Gui (asked): Get shape to be (num_robots_per_env, num_envs) for consistency with other high-level rewards
         """
 
-        payload_pos = self.root_states[:, 0:3]
-        current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
+        payload_pos = self.root_states[:, 0:2]
+        current_dist = torch.norm(self.command_target_world[:, 0:2] - payload_pos, dim=1)
 
         ## Handling the first time initialization.
         ## For the first step, we don't have last distance to compare to, so we just initialize and give zero reward
         if not self.distance_initialized:
-            self.last_payload_dist = current_dist.clone()
+            self.last_payload_dist_nav = current_dist.clone()
             self.distance_initialized = True
             return torch.zeros((self.num_robots_per_env, self.num_envs), dtype=torch.float, device=self.device)
         
         ## Comparing the distance based on last step
-        progress = self.last_payload_dist - current_dist
+        progress = self.last_payload_dist_nav - current_dist
 
-        reward = torch.where(progress > 0, 
-                        torch.tensor(15.0, device=self.device), 
-                        torch.tensor(-5.0, device=self.device))   ## Reward for decreasing distance, penalty otherwise
+        # reward = torch.where(progress > 0, 
+        #                 torch.tensor(15.0, device=self.device), 
+        #                 torch.tensor(0.0, device=self.device))   ## Reward for decreasing distance, penalty otherwise
+
+        reward = torch.clamp(progress * 50.0, min=0.0, max=15.0)
         
         ## Expanding to have shape (num_robots_per_env, num_envs)
         robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
-        self.last_payload_dist = current_dist.clone()
+        self.last_payload_dist_nav = current_dist.clone()
         return robot_reward
     
-    
     def _highrew_success(self):
+        """Reward only for QUALITY successes"""
         """+1000 if the task complete.
         Also computed based on the payload position only for now.
 
         ## Since the reward is once again based on target reaching the destination, the rewards if computed per robots will have same value per env.
         ## Modifying to match the shape (num_robots_per_env, num_envs) for consistency with other high-level rewards
         """
-        payload_pos = self.root_states[:, 0:3]
-        current_dist = torch.norm(self.command_target_world - payload_pos, dim=1)
-        success_threshold = 0.2  # can be changed for now 0.2 is set which is close enough
-        reward = torch.where(current_dist < success_threshold, 
-                        torch.tensor(1000.0, device=self.device), 
-                        torch.tensor(0.0, device=self.device))
+        self.success_threshold = 0.2
+        # Base success reward (only if properly successful)
+        base_reward = torch.where(self.success_buf, 
+                                torch.tensor(1000.0, device=self.device), 
+                                torch.tensor(0.0, device=self.device))
         
-        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
-        return robot_reward
+        # Bonus for doing it quickly
+        time_bonus = torch.where(
+            self.success_buf,
+            (self.max_episode_length - self.episode_length_buf).float() / self.max_episode_length * 500.0,
+            torch.zeros_like(self.episode_length_buf).float()
+        )
+        
+        # Penalty for flipping even if reached target
+        payload_pos = self.root_states[:, 0:2]
+        target_pos = self.command_target_world[:, 0:2]
+        dist_to_target = torch.norm(target_pos - payload_pos, dim=1)
+        position_ok = dist_to_target < self.success_threshold
+        
+        # Total
+        total_reward = torch.clamp(base_reward + time_bonus, min=0.0)
+        
+        return total_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+
 
     def _highrew_termination(self):
         """termination penalty"""
         return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float)
     
     def _highrew_direction(self):
-            """Penalize the difference between direction of the 2 robots
-            # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
+        """Penalize the difference between direction of the 2 robots
+        # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
 
-            Question: Do we also need to consider the direction towards the target destination?
-            For now, just the alignment between 2 robots is considered
-            +-5 is set as range because the other rewards are in the range of 10s and 100s... small would mean this reward would be negligible
-            """
-            ## Self.forward_vec is already defined as [1, 0, 0]
-            ## Transforming it from each robot's base frame to world frame
-            forward_robot_0_world = quat_apply(self.robot_base_quat[0], self.forward_vec)
-            forward_robot_1_world = quat_apply(self.robot_base_quat[1], self.forward_vec) 
+        Question: Do we also need to consider the direction towards the target destination?
+        For now, just the alignment between 2 robots is considered
+        +-5 is set as range because the other rewards are in the range of 10s and 100s... small would mean this reward would be negligible
+        """
+        ## Self.forward_vec is already defined as [1, 0, 0]
+        ## Transforming it from each robot's base frame to world frame
+        forward_robot_0_world = quat_apply(self.robot_base_quat[0], self.forward_vec)
+        forward_robot_1_world = quat_apply(self.robot_base_quat[1], self.forward_vec) 
 
-            
-            forward_robot_0 = forward_robot_0_world[:, :2]  # [num_envs, 2]  ## Only the x, y components are needed for horizontal angle calculation
-            forward_robot_1 = forward_robot_1_world[:, :2]  
+        
+        forward_robot_0 = forward_robot_0_world[:, :2]  # [num_envs, 2]  ## Only the x, y components are needed for horizontal angle calculation
+        forward_robot_1 = forward_robot_1_world[:, :2]  
 
-            ## Normalizing the vectors
-            forward_robot_0 = forward_robot_0 / torch.norm(forward_robot_0, dim=1, keepdim=True)
-            forward_robot_1 = forward_robot_1 / torch.norm(forward_robot_1, dim=1, keepdim=True)
+        ## Normalizing the vectors
+        forward_robot_0 = forward_robot_0 / torch.norm(forward_robot_0, dim=1, keepdim=True)
+        forward_robot_1 = forward_robot_1 / torch.norm(forward_robot_1, dim=1, keepdim=True)
 
-            # Cosine similarity = dot product of normalized vectors
-            alignment = torch.sum(forward_robot_0 * forward_robot_1, dim=1)   # 1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
+        # Cosine similarity = dot product of normalized vectors
+        alignment = torch.sum(forward_robot_0 * forward_robot_1, dim=1)   # 1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
 
-            reward = alignment * 5.0  # Scale to +-5
-            robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
-            return robot_reward.to(self.device)
+        reward = torch.clamp(alignment * 5.0, min=-0.05, max=5.0)  # Scale to +-5
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
+        return robot_reward.to(self.device)
+
+    def _highrew_direction_to_target(self):
+        robot_pos_0 = self.robot_base_pos[0][:, :2]  # 2D only
+        robot_pos_1 = self.robot_base_pos[1][:, :2]
+
+        # 2D vector to target
+        to_target_0 = self.command_target_world[:, :2] - robot_pos_0
+        to_target_1 = self.command_target_world[:, :2] - robot_pos_1
+
+        # 2D forward direction
+        forward_0 = quat_apply(self.robot_base_quat[0], self.forward_vec)[:, :2]
+        forward_1 = quat_apply(self.robot_base_quat[1], self.forward_vec)[:, :2]
+
+        # Normalize in 2D
+        to_target_0 = to_target_0 / (torch.norm(to_target_0, dim=1, keepdim=True) + 1e-6)
+        to_target_1 = to_target_1 / (torch.norm(to_target_1, dim=1, keepdim=True) + 1e-6)
+        forward_0 = forward_0 / (torch.norm(forward_0, dim=1, keepdim=True) + 1e-6)
+        forward_1 = forward_1 / (torch.norm(forward_1, dim=1, keepdim=True) + 1e-6)
+
+        # Cosine similarity in horizontal plane only
+        alignment_0 = torch.sum(to_target_0 * forward_0, dim=1)  # [-1, 1]
+        alignment_1 = torch.sum(to_target_1 * forward_1, dim=1)
+
+        # Shift to [0,1] then scale — no negative rewards
+        reward_0 = ((alignment_0 + 1.0) / 2.0) * 6.0  # [0, 6]
+        reward_1 = ((alignment_1 + 1.0) / 2.0) * 6.0
+
+        robot_reward = torch.stack([reward_0, reward_1], dim=0)
+        return robot_reward.to(self.device)
 
     def _highrew_direction_to_target(self):
         """Reward for facing/moving toward target"""
@@ -1553,7 +1666,255 @@ class MultiRobotGo2Env(BaseEnv):
         robot_reward = torch.stack([reward_0, reward_1], dim=0)  # [num_robots, num_envs]
         return robot_reward
 
+    def _highrew_velocity_coordination(self):
+        # Existing linear velocity coordination
+        vel_0 = self.robot_base_lin_vel[0][:, :2]
+        vel_1 = self.robot_base_lin_vel[1][:, :2]
         
+        vel_0_world = quat_apply(self.robot_base_quat[0], 
+                                torch.cat([vel_0, torch.zeros_like(vel_0[:,0:1])], dim=1))[:,:2]
+        vel_1_world = quat_apply(self.robot_base_quat[1],
+                                torch.cat([vel_1, torch.zeros_like(vel_1[:,0:1])], dim=1))[:,:2]
+
+        vel_0_norm = vel_0_world / (torch.norm(vel_0_world, dim=1, keepdim=True) + 1e-6)
+        vel_1_norm = vel_1_world / (torch.norm(vel_1_world, dim=1, keepdim=True) + 1e-6)
+        linear_agreement = (torch.sum(vel_0_norm * vel_1_norm, dim=1) + 1.0) / 2.0
+
+        # penalize large angular velocity difference
+        wz_0 = self.robot_base_ang_vel[0][:, 2]  # yaw rate robot 0
+        wz_1 = self.robot_base_ang_vel[1][:, 2]  # yaw rate robot 1
+        wz_diff = torch.abs(wz_0 - wz_1)
+        angular_agreement = torch.exp(-wz_diff**2 / 1.0)  # 1=same rate, 0=very different
+
+        # Combined
+        reward = linear_agreement * 0.7 + angular_agreement * 0.3
+        return reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+    
+    def _highrew_contact_coordination(self):
+        """Both robots should be in stance simultaneously when pushing hard"""
+        
+        contacts_0 = self.robot_contact_filt[0].float().mean(dim=1)  # stance ratio
+        contacts_1 = self.robot_contact_filt[1].float().mean(dim=1)
+        
+        # Both robots should have similar stance ratios
+        # Divergence means one robot is carrying all the load
+        stance_balance = 1.0 - torch.abs(contacts_0 - contacts_1)  # [0,1]
+        
+        # Weight by how hard terrain is (tracking error as proxy)
+        tracking_0 = self._get_robot_condition(0)[:, 0]
+        tracking_1 = self._get_robot_condition(1)[:, 0]
+        terrain_difficulty = (tracking_0 + tracking_1) / 2.0
+        
+        # More important to be balanced on hard terrain
+        reward = stance_balance * (0.5 + terrain_difficulty * 0.5)
+        
+        return reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+
+
+    def _highrew_termination(self):
+        """termination penalty"""
+        return torch.full((self.num_robots_per_env, self.num_envs), 0, dtype=torch.float)
+    
+    def _highrew_direction(self):
+        """Penalize the difference between direction of the 2 robots
+        # Horizontal angle between 2 robots (angle between 2 robot's base on x, y plane)
+
+        Question: Do we also need to consider the direction towards the target destination?
+        For now, just the alignment between 2 robots is considered
+        +-5 is set as range because the other rewards are in the range of 10s and 100s... small would mean this reward would be negligible
+        """
+        ## Self.forward_vec is already defined as [1, 0, 0]
+        ## Transforming it from each robot's base frame to world frame
+        forward_robot_0_world = quat_apply(self.robot_base_quat[0], self.forward_vec)
+        forward_robot_1_world = quat_apply(self.robot_base_quat[1], self.forward_vec) 
+
+        
+        forward_robot_0 = forward_robot_0_world[:, :2]  # [num_envs, 2]  ## Only the x, y components are needed for horizontal angle calculation
+        forward_robot_1 = forward_robot_1_world[:, :2]  
+
+        ## Normalizing the vectors
+        forward_robot_0 = forward_robot_0 / torch.norm(forward_robot_0, dim=1, keepdim=True)
+        forward_robot_1 = forward_robot_1 / torch.norm(forward_robot_1, dim=1, keepdim=True)
+
+        # Cosine similarity = dot product of normalized vectors
+        alignment = torch.sum(forward_robot_0 * forward_robot_1, dim=1)   # 1.0 = same direction, 0.0 = perpendicular, -1.0 = opposite
+
+        reward = torch.clamp(alignment * 5.0, min=-0.05, max=5.0)  # Scale to +-5
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
+        return robot_reward.to(self.device)
+
+    def _highrew_direction_to_target(self):
+        robot_pos_0 = self.robot_base_pos[0][:, :2]  # 2D only
+        robot_pos_1 = self.robot_base_pos[1][:, :2]
+
+        # 2D vector to target
+        to_target_0 = self.command_target_world[:, :2] - robot_pos_0
+        to_target_1 = self.command_target_world[:, :2] - robot_pos_1
+
+        # 2D forward direction
+        forward_0 = quat_apply(self.robot_base_quat[0], self.forward_vec)[:, :2]
+        forward_1 = quat_apply(self.robot_base_quat[1], self.forward_vec)[:, :2]
+
+        # Normalize in 2D
+        to_target_0 = to_target_0 / (torch.norm(to_target_0, dim=1, keepdim=True) + 1e-6)
+        to_target_1 = to_target_1 / (torch.norm(to_target_1, dim=1, keepdim=True) + 1e-6)
+        forward_0 = forward_0 / (torch.norm(forward_0, dim=1, keepdim=True) + 1e-6)
+        forward_1 = forward_1 / (torch.norm(forward_1, dim=1, keepdim=True) + 1e-6)
+
+        # Cosine similarity in horizontal plane only
+        alignment_0 = torch.sum(to_target_0 * forward_0, dim=1)  # [-1, 1]
+        alignment_1 = torch.sum(to_target_1 * forward_1, dim=1)
+
+        # Shift to [0,1] then scale — no negative rewards
+        reward_0 = ((alignment_0 + 1.0) / 2.0) * 6.0  # [0, 6]
+        reward_1 = ((alignment_1 + 1.0) / 2.0) * 6.0
+
+        robot_reward = torch.stack([reward_0, reward_1], dim=0)
+        return robot_reward.to(self.device)
+
+    def _highrew_efficient_navigation(self):
+        """Reward payload movement efficiency"""
+        
+        # === Payload movement ===
+        payload_pos = self.root_states[:, 0:2]
+        payload_vel = self.root_states[:, 7:9]
+        payload_speed = torch.norm(payload_vel, dim=1)
+        
+        # Info about target
+        target_pos = self.command_target_world[:, 0:2]
+        to_target = target_pos - payload_pos
+        dist_to_target = torch.norm(to_target, dim=1)
+        dir_to_target = to_target / (dist_to_target.unsqueeze(-1) + 1e-6)
+        
+        # How much of total speed is toward target?
+        speed_toward_target = torch.sum(payload_vel * dir_to_target, dim=1)
+        efficiency = speed_toward_target / (payload_speed + 1e-6)  # 1 = perfect, 0 = wasted motion
+        efficiency = torch.clamp(efficiency, min=0)  # Only positive
+        
+        ## If far,we want to move a bit faster faster. If close, want to slow down for precision.
+        ## But keeping it in ranges like max speed is 1.0 and min speed is 0.4  
+        desired_speed = torch.where(
+            dist_to_target > 2.0,
+            torch.clamp(dist_to_target * 0.15, min=0.2, max=0.5),  # smooth far field
+            torch.ones_like(dist_to_target) * 0.3   # constant near target for stability
+        )
+        speed_error = (speed_toward_target - desired_speed).abs()
+        speed_reward = torch.exp(-speed_error**2 / 0.3)
+        
+        # === Combined: Speed * Efficiency ===
+        # This rewards:
+        # - Moving at right speed
+        # - Moving directly toward target (not sideways)
+        total_reward = speed_reward * efficiency
+        
+        #Small progress bonus
+        if hasattr(self, 'last_payload_dist_eff'):
+            progress = self.last_payload_dist_eff - dist_to_target
+            progress_bonus = torch.clamp(progress * 2.0, min=0, max=0.2)
+            total_reward = total_reward * (1.0 + progress_bonus)
+            # total_reward *= (1.0 + torch.clamp(progress * 2.0, min=0))
+        
+        # Zero reward when already at target — removes conflict with stability timer
+        at_target = (dist_to_target < 0.2).float()
+        total_reward = total_reward * (1.0 - at_target)
+
+        return total_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+
+    def _highrew_forward_locomotion(self):
+        """Reward commanding velocity toward target in world frame"""
+        
+        # Target direction — same for both robots
+        payload_pos = self.root_states[:, 0:2]                          # [num_envs, 2]
+        to_target = self.command_target_world[:, :2] - payload_pos      # [num_envs, 2]
+        dir_to_target = to_target / (
+            torch.norm(to_target, dim=1, keepdim=True) + 1e-6)          # [num_envs, 2]
+        
+        rewards = []
+        for robot_id in range(self.num_robots_per_env):
+            # Robot forward and right vectors in world frame
+            forward_world = quat_apply(
+                self.robot_base_quat[robot_id], 
+                self.forward_vec)[:, :2]                                 # [num_envs, 2]
+            forward_world = forward_world / (
+                torch.norm(forward_world, dim=1, keepdim=True) + 1e-6)  # [num_envs, 2]
+            
+            # Right vector = perpendicular to forward in 2D
+            right_world = torch.stack([
+                -forward_world[:, 1], 
+                forward_world[:, 0]], dim=1)                            # [num_envs, 2]
+            
+            # Commanded velocity components
+            cmd_vx = self.robot_commands[robot_id][:, 0]                 # [num_envs]
+            cmd_vy = self.robot_commands[robot_id][:, 1]                 # [num_envs]
+            
+            # Convert to world frame
+            cmd_world = (forward_world * cmd_vx.unsqueeze(1) + 
+                        right_world  * cmd_vy.unsqueeze(1))             # [num_envs, 2]
+            
+            # How much commanded velocity is toward target
+            cmd_speed = torch.norm(cmd_world, dim=1)                     # [num_envs]
+            cmd_toward_target = torch.sum(
+                cmd_world * dir_to_target, dim=1)                        # [num_envs]
+            
+            # Directional efficiency: [-1, 1] → shift to [0, 1]
+            forward_efficiency = cmd_toward_target / (cmd_speed + 1e-6) # [num_envs]
+            reward = (forward_efficiency + 1.0) / 2.0                   # [num_envs], [0,1]
+            
+            rewards.append(reward)
+        
+        return torch.stack(rewards, dim=0)                               # [num_robots, num_envs]
+    
+
+    def _highrew_angular_vel_smoothness(self):
+        # Instead of negative penalty, reward LOW angular velocity
+        # Range [0, 1] — 1=not spinning, 0=spinning fast
+        
+        wz_0 = self.robot_commands[0][:, 2]
+        wz_1 = self.robot_commands[1][:, 2]
+        
+        # Gaussian centered at zero — reward small wz
+        stillness_0 = torch.exp(-wz_0.pow(2) / 0.5)  # 1=no spin, ~0=fast spin
+        stillness_1 = torch.exp(-wz_1.pow(2) / 0.5)
+        
+        # Weight by facing alignment — only reward stillness when already facing target
+        robot_pos_0 = self.robot_base_pos[0][:, :2]
+        robot_pos_1 = self.robot_base_pos[1][:, :2]
+        
+        to_target_0 = self.command_target_world[:, :2] - robot_pos_0
+        to_target_1 = self.command_target_world[:, :2] - robot_pos_1
+        to_target_0 = to_target_0 / (torch.norm(to_target_0, dim=1, keepdim=True) + 1e-6)
+        to_target_1 = to_target_1 / (torch.norm(to_target_1, dim=1, keepdim=True) + 1e-6)
+        
+        forward_0 = quat_apply(self.robot_base_quat[0], self.forward_vec)[:, :2]
+        forward_1 = quat_apply(self.robot_base_quat[1], self.forward_vec)[:, :2]
+        forward_0 = forward_0 / (torch.norm(forward_0, dim=1, keepdim=True) + 1e-6)
+        forward_1 = forward_1 / (torch.norm(forward_1, dim=1, keepdim=True) + 1e-6)
+        
+        facing_0 = torch.clamp((torch.sum(to_target_0 * forward_0, dim=1) + 1.0) / 2.0, 0.0, 1.0)
+        facing_1 = torch.clamp((torch.sum(to_target_1 * forward_1, dim=1) + 1.0) / 2.0, 0.0, 1.0)
+        
+        # Reward: high when facing target AND not spinning
+        reward_0 = stillness_0 * facing_0
+        reward_1 = stillness_1 * facing_1
+        
+        reward = (reward_0 + reward_1) / 2.0  # [0, 1]
+        return reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+
+
+
+    def _highrew_payload_stability(self):
+        """Penalize payload tilting — forces careful movement on terrain"""
+        # payload orientation from root_states
+        payload_quat = self.root_states[:, 3:7]
+        payload_gravity = quat_apply(payload_quat, 
+                                    self.gravity_vec)  # gravity in payload frame
+        
+        # z component close to -1 = upright payload
+        tilt = 1.0 + payload_gravity[:, 2]  # 0=upright, 2=upside down
+        
+        stability_reward = torch.exp(-tilt.pow(2) / 0.5)  # [0,1]   
+        return stability_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+
     # ================ COST FUNCTIONS ================
     def _cost_dof_pos_limits(self):
         ##Cost for joint position limits - average across robots##
@@ -1588,13 +1949,16 @@ class MultiRobotGo2Env(BaseEnv):
         # update curriculum
         if self.cfg.terrain.curriculum:
             self._update_terrain_curriculum(env_ids)
-        if self.cfg.commands.curriculum and (self.common_step_counter % self.max_episode_length == 0):
-            self._update_command_curriculum(env_ids)
+        # if self.cfg.commands.curriculum and (self.common_step_counter % self.max_episode_length == 0):
+        #     self._update_command_curriculum(env_ids)
         
         # reset robot states
         self._reset_dofs(env_ids)
         self._reset_root_states(env_ids)
-        self._resample_commands(env_ids)
+        # self._resample_commands(env_ids)
+
+        # reset the target position
+        self._reset_target_position(env_ids)
         
         # reset buffers
         for robot_id in range(self.num_robots_per_env):
@@ -1621,6 +1985,9 @@ class MultiRobotGo2Env(BaseEnv):
         # reset common buffers
         self.episode_length_buf[env_ids] = 0
         self.reset_buf[env_ids] = 1
+        self.success_buf[env_ids] = 0
+        self.stability_timer[env_ids] = 0.0
+        self.position_timer[env_ids]=0.0
         
         # fill extras
         self.extras["episode"] = {}
@@ -1661,6 +2028,7 @@ class MultiRobotGo2Env(BaseEnv):
 
     def _reset_root_states(self, env_ids):
         """Reset root states for specified environments"""
+        #TODO: Make it a bit higher to avoid robots being stuck
         if self.custom_origins:
             self.root_states[env_ids] = self.base_init_state
             self.root_states[env_ids, :3] += self.env_origins[env_ids]
@@ -1669,12 +2037,16 @@ class MultiRobotGo2Env(BaseEnv):
             self.root_states[env_ids] = self.base_init_state
             self.root_states[env_ids, :3] += self.env_origins[env_ids]
         
-        # Randomize base velocities and orientation
+        # Randomize base velocities and orientation (only yaw, keep upright)
         self.root_states[env_ids, 7:13] = torch_rand_float(-0.5, 0.5, (len(env_ids), 6), device=self.device)
-        self.root_states[env_ids, 3:7] = random_quat(
-            torch_rand_float(0, 1, (len(env_ids), 4), device=self.device))
+        # Create quaternions with only yaw rotation (roll=0, pitch=0), for upright standing
+        roll = torch.zeros(len(env_ids), device=self.device)
+        pitch = torch.zeros(len(env_ids), device=self.device)
+        yaw = torch_rand_float(-np.pi, np.pi, (len(env_ids), 1), device=self.device).squeeze(-1)
+        self.root_states[env_ids, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         self.root_states[env_ids, 2:3] += torch_rand_float(0, 0.2, (len(env_ids), 1), device=self.device)
         
+
         env_ids_int32 = env_ids.to(dtype=torch.int32)
         self.gym.set_actor_root_state_tensor_indexed(
             self.sim, gymtorch.unwrap_tensor(self.root_states),
@@ -1707,6 +2079,19 @@ class MultiRobotGo2Env(BaseEnv):
             # Set small commands to zero
             self.robot_commands[robot_id][env_ids, :2] *= (
                 torch.norm(self.robot_commands[robot_id][env_ids, :2], dim=1) > 0.1).unsqueeze(1)
+            
+    def _reset_target_position(self, env_ids):
+        """Reset target position for specified environments"""
+        self.command_target_world[env_ids, 0:2] = self.root_states[env_ids, 0:2]
+        target_offsets = torch_rand_float(-self.target_range, self.target_range, (len(env_ids), 2), device=self.device)  # (N, 2)
+        self.command_target_world[env_ids, 0:2] += target_offsets
+
+        relative_vector = self.command_target_world.clone()
+        relative_vector[env_ids, :2] -= self.root_states[env_ids, 0:2]
+        self.target_pos_root[env_ids, :] = quat_rotate_inverse(
+                self.root_quat[env_ids, :], relative_vector[env_ids, :]) #Apply quaternion
+        print(f"New target positions (world frame) for envs {env_ids}: {self.command_target_world[env_ids, 0:2]}")
+        
 
     # ================ DOMAIN RANDOMIZATION - COMPLETE ================
     def _push_robots(self):
@@ -1868,6 +2253,12 @@ class MultiRobotGo2Env(BaseEnv):
                                                          -self.cfg.commands.max_lat_curriculum, 0.)
             self.command_ranges["lin_vel_y"][1] = np.clip(self.command_ranges["lin_vel_y"][1] + 0.1, 
                                                          0., self.cfg.commands.max_lat_curriculum)
+            
+    def _update_targetpos_curriculum(self):
+        """Update target position curriculum based on success rate"""
+        if self.target_range < self.cfg.targetpos.max_curriculum:
+            self.target_range += 0.2
+        return self.target_range #Updated target range is returned for logging purposes
 
     # ================ UTILITY FUNCTIONS ================
     def reindex(self,tensor):
@@ -2141,11 +2532,3 @@ class MultiRobotGo2Env(BaseEnv):
             cost = self.cost_functions[i]() * self.dt
             self.cost_buf[:, i] += cost
             self.cost_episode_sums[name] += cost
-
-    def check_termination(self):
-        """Check termination conditions for multi-robot system"""
-        self.reset_buf = torch.any(
-            torch.norm(self.contact_forces[:, self.termination_contact_indices, :], dim=-1) > 1.,
-            dim=1)
-        self.time_out_buf = self.episode_length_buf > self.max_episode_length
-        self.reset_buf |= self.time_out_buf

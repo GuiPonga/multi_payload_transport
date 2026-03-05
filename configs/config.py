@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 16 # 4992 # total number of robots
+        num_envs = 4096 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -127,7 +127,7 @@ class Go2Config(BaseConfig):
         '''
         num_observations = n_proprio + n_scan + history_len*n_proprio + n_priv_latent
         
-        num_highobs = 21
+        num_highobs = 29
         num_totalhighobs = num_highobs + num_highobs*history_len
 
         num_privileged_obs = None # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
@@ -263,6 +263,14 @@ class Go2Config(BaseConfig):
         Note: when deploying on real robots, remember to add this filter if used in training.
         '''
         use_filter = True
+
+    '''
+    This class configures the target position for payload transportation task
+    '''
+    class targetpos():
+        curriculum = True
+        max_curriculum = 5.0 # max target distance in meters for curriculum learning
+        range = 2.0 # initial target distance in meters for curriculum learning
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -447,22 +455,43 @@ class Go2Config(BaseConfig):
 
     class highrew():
         class scales():
-            time_penalty = 1
-            navigation = 1
-            success = 1
-            #termination = 1
-            direction_to_target = 1.0
-            direction = 1
-            
 
-        class high_scales:
-            ## For now the scales are set randomly (need to be looked later on again)
-            nevigation = 5.0
-            success = 1.0
-            termination = 1.0
-            direction = 2.5
-            
-            time_penalty = -0.1
+            ## Phase 1 — navigation foundation:
+            # time_penalty = 0.2
+            # navigation = 4.0
+            # success = 10.0
+            # direction_to_target = 0.0
+            # efficient_navigation = 0.0
+            # velocity_coordination = 0.0
+            # contact_coordination = 0.0
+            # forward_locomotion = 0.0
+            # angular_vel_smoothness = 0.0
+            # payload_stability = 0.0
+
+            ## Phase 3 — facing and coordination:
+            # time_penalty = 0.2
+            # navigation = 0.5
+            # success = 10.0
+            # direction_to_target = 2.0
+            # efficient_navigation = 3.0
+            # velocity_coordination = 3.0
+            # contact_coordination = 2.0
+            # forward_locomotion = 0.0
+            # angular_vel_smoothness = 0.0
+            # payload_stability = 2.0    # increase as terrain gets harder
+
+            ## Phase 4 — locomotion quality:
+            time_penalty = 0.2
+            navigation = 0.3
+            success = 10.0
+            direction_to_target = 2.0
+            efficient_navigation = 3.0
+            velocity_coordination = 2.0
+            contact_coordination = 3.0
+            forward_locomotion = 2.0
+            angular_vel_smoothness = 4.0  # high — spinning is deeply entrenched problem
+            payload_stability = 3.0
+        
 
 
     '''
@@ -738,7 +767,7 @@ class Go2PPOCfg(BaseConfig):
         '''
         Sets the learning rate to 0.001 (1e-3), controlling the step size for neural network weight updates.
         '''
-        learning_rate = 1e-3
+        learning_rate = 1e-4
         '''
         Clips the gradient norm to 1, preventing overly large updates that could destabilize training.
         '''
@@ -857,9 +886,19 @@ class Go2PPOCfg(BaseConfig):
         '''
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
-        resume = False
-        resume_path = '' # updated from load_run and chkpt
-        save_interval = 100 # check for potential saves every this many iterations
+        resume = True
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb27_00-53-45_go2_barlowtwins/model_250.pt' # updated from load_run and chkpt
+        ## So on March 05-= I am using the checkpoint from 11-19-06   ## Success rate was already 0.934 with this one
+        ## I am starting phase 2 rewards including payload coordination, efficient Navigation and all that and highobs dim = 29
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_11-19-06_go2_barlowtwins/model_750.pt'
+
+        ## It was successful with the success rate going on till 0.98. So for next phase I will be chaning the scales of rewards again to get more focus on coordination
+        ## The checkpoint here is from the training after completing the one done above and continuing from that oneewards
+        resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_12-37-17_go2_barlowtwins/model_750.pt'
+
+
+
+        save_interval = 250 # check for potential saves every this many iterations
         
     class depth_encoder:
         if_depth = Go2Config.depth.use_camera
