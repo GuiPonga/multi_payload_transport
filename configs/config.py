@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 4096 # 4992 # total number of robots
+        num_envs = 1024 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -270,7 +270,7 @@ class Go2Config(BaseConfig):
     class targetpos():
         curriculum = True
         max_curriculum = 5.0 # max target distance in meters for curriculum learning
-        range = 2.0 # initial target distance in meters for curriculum learning
+        range = 2.5 # initial target distance in meters for curriculum learning
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -457,10 +457,13 @@ class Go2Config(BaseConfig):
         class scales():
             time_penalty = 0.0
             navigation = 1.0
-            success = 10.0
+            success = 5.0
             #termination = 1
-            direction_to_target = 1.0
-            direction = 1.0
+            direction_to_target = 5.0
+            direction = 5.0
+            smalldist = 0.0
+            desired_linvel = 5.0
+            angvel_penalty = 5.0
             
         """
         class high_scales:

@@ -11,6 +11,8 @@ from global_config import ROOT_DIR
 from envs.base_env import BaseEnv
 from envs.go3_env import MultiRobotGo2Env
 
+import numpy as np
+
 from modules.actor_critic import ActorCriticBarlowTwins
 from algorithms.cppo import NP3O
 
@@ -110,6 +112,9 @@ class OnConstraintHighPolicyRunner:
 
         self.num_hist = self.env.cfg.env.history_len
         self.num_obs = 45
+
+        self.success_list = [] # List to store success rates for each iteration, used for curriculum learning
+        self.save_path = "success_rates.npy"
     
     # 定义学习方法，参数：
     # num_learning_iterations: 学习迭代次数。
@@ -260,11 +265,19 @@ class OnConstraintHighPolicyRunner:
             # 更新算法，返回各种损失和观测批次的最小最大值。(Eng;lish: Update the algorithm, returning various losses and min/max of observation batches.)
             mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss, mean_imitation_loss,obs_batch_min,obs_batch_max = self.alg.update()
             
-            success_rate =self.env.success_counter.micro_avg()
-            print(f'Success Rate: {self.env.success_counter.micro_avg()}')
+            success_rate = self.env.success_counter.micro_avg()
+            print(f'Success Rate: {success_rate}')
+            self.success_list.append(success_rate)
             if success_rate > 0.5:
                 # Update target position curriculum based on per-environment success rate
                 print(f'Target Position Range has been updated, New Range: {self.env._update_targetpos_curriculum()}')
+
+            if it % 100 == 0:
+                tmp = self.save_path + ".tmp"
+                np.save(tmp, np.array(self.success_list, dtype=np.float32))
+                # os.replace ensures atomic rename where supported
+                os.replace(tmp + ".npy" if not tmp.endswith(".npy") else tmp, self.save_path)
+                print(f"Saved {len(self.success_list)} entries to {self.save_path} at iter {it}")
                 
             
             # 计算学习时间
