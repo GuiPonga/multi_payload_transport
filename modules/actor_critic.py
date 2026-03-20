@@ -1,3 +1,7 @@
+
+
+# With scan informaiton in actor
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -15,14 +19,10 @@ Some notes:
 
 class MlpBarlowTwinsActor(nn.Module):
     def __init__(self,
-<<<<<<< HEAD
-                 num_prop, # proprioceptive feature
-                 num_prop_hist, #
+                 num_prop, # proprioceptive feature,
+                 num_scan_latent,
+                 # num_prop_hist,
                  num_hist, 
-=======
-                 num_prop,
-                 num_hist,
->>>>>>> main
                  obs_encoder_dims,
                  mlp_encoder_dims,
                  actor_dims,
@@ -49,7 +49,7 @@ class MlpBarlowTwinsActor(nn.Module):
         self.vel_layer = nn.Linear(mlp_encoder_dims[-1],3)
 
         self.actor = nn.Sequential(*mlp_factory(activation=activation,
-                                 input_dims=latent_dim + num_prop + 3,
+                                 input_dims=latent_dim + num_prop+3+ num_scan_latent,     ## New encoded scan latent values of dim 16
                                  out_dims=num_actions,
                                  hidden_dims=actor_dims))
 
@@ -60,6 +60,7 @@ class MlpBarlowTwinsActor(nn.Module):
                                  out_dims=64,
                                  hidden_dims=[64],
                                  bias=False))
+        self.num_scan_latent = num_scan_latent
         
         # self.history_encoder = StateHistoryEncoder(activation, num_prop, num_hist*2, 3,final_act=False)
         
@@ -70,7 +71,7 @@ class MlpBarlowTwinsActor(nn.Module):
         obs_hist = self.obs_normalizer(obs_hist.reshape(-1,self.num_prop)).reshape(-1,10,self.num_prop)
         return obs,obs_hist
 
-    def forward(self,obs,obs_hist):
+    def forward(self,obs,obs_hist, scan_latent=None):
         
         # 这里使用的是历史4个+当前作为的mlp_encoder输入
         obs,obs_hist = self.normalize(obs,obs_hist)
@@ -85,13 +86,13 @@ class MlpBarlowTwinsActor(nn.Module):
             latent = self.mlp_encoder(obs_hist_full[:,5:,:].reshape(b,-1))
             z = self.latent_layer(latent)
             vel = self.vel_layer(latent)
-            # vel = self.history_encoder(obs_hist_full).detach()
-            # #z = F.normalize(latents[:,3:],dim=-1,p=2).detach()
-            # z = latents[:,3:].detach()
-            # vel = latents[:,:3].detach()
-        actor_input = torch.cat([vel.detach(),z.detach(),obs.detach()],dim=-1)
+
+        if scan_latent is not None:
+            actor_input = torch.cat([vel.detach(),z.detach(),obs.detach(), scan_latent.detach()],dim=-1)
+        else:
+            actor_input = torch.cat([vel.detach(),z.detach(),obs.detach()],dim=-1)
+
         mean  = self.actor(actor_input)
-        # mean = self.actor(torch.cat([vel.detach(),z.detach()],dim=-1),obs.detach())
         return mean
     
 
@@ -189,13 +190,14 @@ class ActorCriticBarlowTwins(nn.Module):
             self.priv_encoder = nn.Identity()
             priv_encoder_output_dim = num_priv_latent
 
-        if self.if_scan_encode:
-            # scan_encoder_layers = mlp_factory(activation,num_scan,None,scan_encoder_dims,last_act=True)
-            # self.scan_encoder = nn.Sequential(*scan_encoder_layers)
-            # self.scan_encoder_output_dim = scan_encoder_dims[-1]
+        if self.if_scan_encode: 
             scan_encoder_layers = mlp_factory(activation,num_scan,scan_encoder_dims[-1],scan_encoder_dims[:-1],last_act=False)
-            self.scan_encoder = nn.Sequential(*scan_encoder_layers)
+            self.scan_encoder = nn.Sequential(*scan_encoder_layers)  ## This  one is used by critic
             self.scan_encoder_output_dim = scan_encoder_dims[-1]
+
+            self.actor_scan_encoder = nn.Sequential(nn.Linear(self.num_scan,32), nn.ELU(), nn.Linear(32,16)) ##--> For actor keeping it a bit smaller 
+            nn.init.zeros_(self.actor_scan_encoder[-1].weight)
+            nn.init.zeros_(self.actor_scan_encoder[-1].bias)
         else:
             print("not using scan encoder")
             self.scan_encoder = nn.Identity()
@@ -204,8 +206,9 @@ class ActorCriticBarlowTwins(nn.Module):
         self.history_encoder = StateHistoryEncoder(activation, num_prop, num_hist, 16)
 
         # #MlpBarlowTwinsActor
-        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop, # num_prop=num_prop-3,
+        self.actor_teacher_backbone = MlpBarlowTwinsActor(num_prop=num_prop,
                                       num_hist=5,
+                                      num_scan_latent=16,
                                       num_actions=num_actions,
                                       actor_dims=[512,256,128],
                                       mlp_encoder_dims=[128,64],
@@ -275,16 +278,13 @@ class ActorCriticBarlowTwins(nn.Module):
         return self.distribution.log_prob(actions).sum(dim=-1)
     
     def act_teacher(self,obs, **kwargs):
-        # obs_prop = obs[:, :self.num_prop]
-        # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)
-        
         # 和上面相比，除去了linear velocity，因为linear velocity在deploy的时候其实是不知道的
         obs_prop = obs[:, :self.num_prop] #obs_prop = obs[:, 3:self.num_prop]
-        print(f'run')
-        #TODO: Investigate the shape of obs (obs somehow does not include history)
-        print(f'debug00: {obs[:, -self.num_hist*self.num_prop:].shape}')
+        obs_scan = obs[:, self.num_prop:self.num_prop+self.num_scan]
+        #print(f'debug00: {obs[:, -self.num_hist*self.num_prop:].shape}')
         obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop) # obs_hist = obs[:, -self.num_hist*self.num_prop:].view(-1, self.num_hist, self.num_prop)[:,:,3:]
-        mean = self.actor_teacher_backbone(obs_prop,obs_hist)
+        scan_latent = self.actor_scan_encoder(obs_scan)
+        mean = self.actor_teacher_backbone(obs_prop,obs_hist,scan_latent)
         return mean
         
     def evaluate(self, obs, **kwargs):
@@ -338,26 +338,59 @@ class ActorCriticBarlowTwins(nn.Module):
         priv = obs_hist[:,-1,:3]
 
         loss = self.actor_teacher_backbone.BarlowTwinsLoss(obs_prop,obs_hist[:,:,:],priv,5e-3) # loss = self.actor_teacher_backbone.BarlowTwinsLoss(obs_prop,obs_hist[:,:,3:],priv,5e-3)
-        # loss = self.actor_teacher_backbone.SimSiamLoss(obs_prop,obs_hist[:,:,3:],priv,scan)
-        # loss = self.actor_teacher_backbone.VaeLoss(obs_prop,obs_hist[:,:,3:],priv,scan)
-        # loss = self.actor_teacher_backbone.VaeLoss(obs_prop,obs_hist[:,:,3:],priv)
-        #loss = self.actor_teacher_backbone.maeLoss(obs_prop,obs_hist,priv)
-        # loss = recon_loss + kl_loss + mseloss
         return loss
     
     def imitation_mode(self):
         pass
     
-    def save_torch_jit_policy(self,path,device):
-        self.actor_teacher_backbone.eval()
+    # def save_torch_jit_policy(self,path,device):
+    #     self.actor_teacher_backbone.eval()
 
-        # obs_demo_input = torch.randn(1,self.num_prop-3).half().to(device)
-        # hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3).half().to(device)
-        obs_demo_input = torch.randn(1,self.num_prop).half().to(device)
-        hist_demo_input = torch.randn(1,self.num_hist,self.num_prop).half().to(device)
-        model_jit = torch.jit.trace(self.actor_teacher_backbone,(obs_demo_input,hist_demo_input))
-        model_jit.save(path)
+    #     # obs_demo_input = torch.randn(1,self.num_prop-3).half().to(device)
+    #     # hist_demo_input = torch.randn(1,self.num_hist,self.num_prop-3).half().to(device)
+    #     obs_demo_input = torch.randn(1,self.num_prop).half().to(device)
+    #     hist_demo_input = torch.randn(1,self.num_hist,self.num_prop).half().to(device)
+    #     scan_latent_input = torch.randn(1,16).half().to(device)  ## BEcause scan encoder output is 16 dim
+    #     model_jit = torch.jit.trace(self.actor_teacher_backbone,(obs_demo_input,hist_demo_input,scan_latent_input))
+    #     model_jit.save(path)
     
+
+    ## The new saving functiion is necessary because we need to save the scan encoder and the backbone together for deployment, 
+    # otherwise the scan encoder is not used at all in the current teacher backbone and will not be trained, which means if we save the backbone alone, 
+    # the scan encoder part will not be included in the saved model at all. By creating a wrapper that combines both the scan encoder and the actor backbone, 
+    # we ensure that both components are included in the saved TorchScript model and can be used together during deployment.
+
+    def save_torch_jit_policy(self, path, device):
+        """Save full inference pipeline as TorchScript"""
+        self.actor_teacher_backbone.eval()
+        self.actor_scan_encoder.eval()
+
+        # Wrapper combines scan encoder + actor backbone
+        class InferenceWrapper(nn.Module):
+            def __init__(self, scan_enc, actor):
+                super().__init__()
+                self.scan_encoder = scan_enc
+                self.actor = actor
+
+            def forward(self, obs, obs_hist, scan):
+                scan_latent = self.scan_encoder(scan.float())
+                return self.actor(obs, obs_hist, scan_latent)
+
+        wrapper = InferenceWrapper(
+            self.actor_scan_encoder,
+            self.actor_teacher_backbone
+        ).to(device)
+        wrapper.eval()
+
+        # Demo inputs — half precision for deployment
+        obs_demo  = torch.randn(1, self.num_prop).half().to(device)
+        hist_demo = torch.randn(1, self.num_hist, self.num_prop).half().to(device)
+        scan_demo = torch.randn(1, self.num_scan).half().to(device)
+
+        model_jit = torch.jit.trace(wrapper, (obs_demo, hist_demo, scan_demo))
+        model_jit.save(path)
+        print(f"Saved TorchScript to: {path}")
+
     def save_torch_onnx_policy(self,path):
         self.actor_teacher_backbone.eval()
 

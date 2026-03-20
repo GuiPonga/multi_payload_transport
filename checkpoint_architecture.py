@@ -28,6 +28,7 @@ sys.path.append('/home/kkharel2/legged_hunt2-master/multi_payload_transport')  #
 from modules.actor_critic import ActorCriticBarlowTwins  ## Model class definition
 from configs.config import Go2Config, Go2PPOCfg
 from utils.helpers import get_args, class_to_dict, parse_sim_params
+import torch.nn as nn
 import torch
 
 
@@ -49,8 +50,8 @@ def convert_checkpoint(checkpoint_path, output_path='high_level_policy.pt'):
     # # Print what's in the checkpoint to verify
     # print(f"Checkpoint keys: {checkpoint.keys()}")
     
-    model = ActorCriticBarlowTwins( env_cfg.env.num_highobs, # self.env.cfg.env.num_high_obs
-                                    0, # n_scan
+    model = ActorCriticBarlowTwins( env_cfg.env.num_highobs-env_cfg.env.n_scan, # self.env.cfg.env.num_high_obs
+                                    env_cfg.env.n_scan, # n_scan
                                     env_cfg.env.num_totalhighobs, # 21 (num_obs)
                                     0, # num_priv_latent or self.env.cfg.env.n_priv_latent
                                     env_cfg.env.history_len,
@@ -58,7 +59,7 @@ def convert_checkpoint(checkpoint_path, output_path='high_level_policy.pt'):
                                     **train_cfg['policy'])
     
     # Load the weights
-    model.load_state_dict(checkpoint['model_state_dict'])
+    model.load_state_dict(checkpoint['model_state_dict'], strict=False)
     print("Model weights loaded successfully!")
     print(f"Saving TorchScript model to: {output_path}")
     model.save_torch_jit_policy(output_path, device='cpu')
@@ -77,11 +78,12 @@ def verify_saved_model(model_path):
     loaded_model.eval()
     
     
-    dummy_obs = torch.randn(1, num_highobs)  # dummy inputs for a run ## 22 changed from 21
-    dummy_hist = torch.randn(1, 10, num_highobs)
-    
+    dummy_obs = torch.randn(1, num_highobs-env_cfg.env.n_scan)  # dummy inputs for a run 
+    dummy_hist = torch.randn(1, 10, num_highobs-env_cfg.env.n_scan)
+    dummy_scan_latent = torch.randn(1, 16)  # dummy scan latent of size 16
+
     with torch.no_grad():
-        output = loaded_model(dummy_obs, dummy_hist)
+        output = loaded_model(dummy_obs, dummy_hist, dummy_scan_latent)
     
     print(f"Model loaded successfully!")
     print(f"Input shapes: obs={dummy_obs.shape}, hist={dummy_hist.shape}")
@@ -89,20 +91,9 @@ def verify_saved_model(model_path):
     print(f"Sample output: {output[0].tolist()}")
     print("\nModel is ready for deployment!")
 
+    
+
 if __name__ == '__main__':
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb19_00-27-29_go2_barlowtwins/model_5250.pt'
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb19_21-07-29_go2_barlowtwins/model_5000.pt'
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb20_16-03-22_go2_barlowtwins/model_9000.pt'
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb22_16-15-17_go2_barlowtwins/model_1000.pt'
-
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb25_21-02-09_go2_barlowtwins/model_250.pt'  ## Feb 24 checkpoint with periodic only high level observations
-    # checkpoint_path = r'/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb27_01-18-51_go2_barlowtwins/model_6250.pt'
-    # checkpoint_path = r'/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb27_11-42-58_go2_barlowtwins/model_1250.pt'
-
-    # checkpoint_path = r'/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb28_08-45-31_go2_barlowtwins/model_2500.pt'
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb28_15-50-14_go2_barlowtwins/model_500.pt'
-    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb28_16-52-40_go2_barlowtwins/model_1000.pt'  ## Best plane target reaching checkpoint
-
 
     # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb28_16-52-40_go2_barlowtwins/model_3500.pt'
 
@@ -113,7 +104,19 @@ if __name__ == '__main__':
 
 
     ## Temporary check 
-    checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_12-37-17_go2_barlowtwins/model_750.pt'
+    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_22-18-16_go2_barlowtwins/model_1000.pt'
+    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar06_01-10-05_go2_barlowtwins/model_4750.pt'
+
+
+    #March 7 try
+    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar07_01-07-12_go2_barlowtwins/model_7250.pt'
+
+    ## March 8 with new rewards for making it go straight not sideways
+    # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar07_22-30-30_go2_barlowtwins/model_4500.pt'
+
+
+    ##mar17 One with the n_scan
+    checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar16_22-54-37_go2_barlowtwins/model_5500.pt'
     convert_checkpoint(checkpoint_path, 'Mar5_firseRestart_ GUI_high_level_policy_reward_feb26.pt')
     # checkpoint = torch.load(checkpoint_path, map_location='cpu')
     # print(checkpoint['model_state_dict'])

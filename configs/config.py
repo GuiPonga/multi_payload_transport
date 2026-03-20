@@ -104,7 +104,7 @@ class Go2Config(BaseConfig):
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
         This could represent, for example, 187 distance measurements in a scan of the environment.
         '''
-        n_scan = 187 # 17 x 11
+        n_scan =  84 #35 # 7*5
         
         '''
         Explanation: Calculates the number of privileged latent variables (information available during training but not at test time, 
@@ -127,15 +127,15 @@ class Go2Config(BaseConfig):
         '''
         num_observations = n_proprio + n_scan + history_len*n_proprio + n_priv_latent
         
-        num_highobs = 29
-        num_totalhighobs = num_highobs + num_highobs*history_len
+        num_highobs = 22+ n_scan ## Obs besides scan =22 and scan dim
+        num_totalhighobs = num_highobs + 22*history_len  ## History doesn't include scan infomration
 
         num_privileged_obs = None # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
         num_actions = 12
         num_high_actions = 3
         env_spacing = 3.  # not used with heightfields/trimeshes 
         send_timeouts = True # send time out information to the algorithm
-        episode_length_s = 20 # episode length in seconds
+        episode_length_s = 20 # episode length in seconds 
         history_encoding = True
         include_foot_contacts = True
         contact_buf_len = 100
@@ -269,8 +269,9 @@ class Go2Config(BaseConfig):
     '''
     class targetpos():
         curriculum = True
-        max_curriculum = 5.0 # max target distance in meters for curriculum learning
-        range = 2.0 # initial target distance in meters for curriculum learning
+        max_curriculum = 6.0 # max target distance in meters for curriculum learning
+        range = 4.0 # initial target distance in meters for curriculum learning. 
+        ## Obstacle are spawned between 2-3.5m so by setting target from range of 4m we ensure that robot has to go beyond obstacle to reach the target, which encourages learning to overcome obstacles.
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -369,6 +370,9 @@ class Go2Config(BaseConfig):
         Explanation: Flips the visual attachments (e.g., meshes) in the URDF, likely to correct orientation mismatches in the visual model.
         '''
         flip_visual_attachments = True
+
+        ## Max collision threshold
+        obstacle_collision_threshold = 200.0
         
         
         # other default parameters
@@ -421,76 +425,103 @@ class Go2Config(BaseConfig):
             # foot_mirror = -0.1
             # foot_slide = -0.1
             
+            ## Keeping a few as is just to prevent crash because previous setup relied on these for training.
             
             tracking_lin_vel = 2.0
             tracking_ang_vel = 1.0
             upward = 0.5
             has_contact = 0.5
             
-            foot_clearance_up = -0.5
-            foot_mirror_up = -0.05
-            foot_slide_up = -0.05
-            collision_up = -1
-            base_height_up = -10.0
-            stumble_up = -0.05
+            # foot_clearance_up = -0.5
+            # foot_mirror_up = -0.05
+            # foot_slide_up = -0.05
+            # collision_up = -1
+            # base_height_up = -10.0
+            # stumble_up = -0.05
     
-            stand_nice = -0.1
-            #lin_vel_z_up = -4.0
-            lin_vel_z_up = -4.0
-            #ang_vel_xy_up = -0.05
-            ang_vel_xy_up = -0.1
-            orientation_up=-0.2
-            feet_contact_forces = -0.00015
-            # feet_contact_forces = -0.0002
+            # stand_nice = -0.1
+            # #lin_vel_z_up = -4.0
+            # lin_vel_z_up = -4.0
+            # #ang_vel_xy_up = -0.05
+            # ang_vel_xy_up = -0.1
+            # orientation_up=-0.2
+            # feet_contact_forces = -0.00015
+            # # feet_contact_forces = -0.0002
             
-            powers = -2e-5
-            # lin_vel_z = -2.0
-            # ang_vel_xy = -0.05
-            dof_acc = -2.5e-7
-            # base_height = -1.0
-            action_rate = -0.01
-            action_smoothness=-0.01
-            # foot_clearance= -0.01
-            # orientation=-0.2
+            # powers = -2e-5
+            # # lin_vel_z = -2.0
+            # # ang_vel_xy = -0.05
+            # dof_acc = -2.5e-7
+            # # base_height = -1.0
+            # action_rate = -0.01
+            # action_smoothness=-0.01
+            # # foot_clearance= -0.01
+            # # orientation=-0.2
 
     class highrew():
         class scales():
 
             ## Phase 1 — navigation foundation:
-            # time_penalty = 0.2
-            # navigation = 4.0
-            # success = 10.0
-            # direction_to_target = 0.0
-            # efficient_navigation = 0.0
+            ## At first the only goal in mind is to learn how to navigate towards teh target
+            ## At this stage the other rewards aren't important because the robot besides stabilizing needs to learn how to navigate towards target
+
+            # time_penalty          = 0.01
+            # navigation            = 5.0
+            # efficient_navigation  = 0.0
+            # turn_to_target        = 0.0
+            # direction_to_target   = 0.0
             # velocity_coordination = 0.0
-            # contact_coordination = 0.0
-            # forward_locomotion = 0.0
+            # contact_coordination  = 0.0
+            # payload_stability     = 0.0
             # angular_vel_smoothness = 0.0
-            # payload_stability = 0.0
+            # success               = 10.0 
+            # obstacle_avoidance    = 0.0
+            # collision_penalty     = 0.0
+            # path_smoothness       = 0.0
 
-            ## Phase 3 — facing and coordination:
-            # time_penalty = 0.2
-            # navigation = 0.5
-            # success = 10.0
-            # direction_to_target = 2.0
-            # efficient_navigation = 3.0
-            # velocity_coordination = 3.0
-            # contact_coordination = 2.0
-            # forward_locomotion = 0.0
-            # angular_vel_smoothness = 0.0
-            # payload_stability = 2.0    # increase as terrain gets harder
 
-            ## Phase 4 — locomotion quality:
-            time_penalty = 0.2
-            navigation = 0.3
-            success = 10.0
-            direction_to_target = 2.0
-            efficient_navigation = 3.0
-            velocity_coordination = 2.0
-            contact_coordination = 3.0
-            forward_locomotion = 2.0
-            angular_vel_smoothness = 4.0  # high — spinning is deeply entrenched problem
-            payload_stability = 3.0
+
+
+
+
+   
+
+            ## Phase 2: IS about learning how to efficiently navigate
+            ## With efficient navigation enabled, the navigation isn't about going to target anymore but going more efficiently considering speed, stability
+            ## Also the robots are made to prioritize facing the target , while this isn't inherently important but the logic is forward movement are more smoother as compared to sideways or backwards
+            ## Doesn't seem to help much though as in overall sense these rewards drops down and success rewards starts dominating from the same iteraiton
+
+            # time_penalty          = 0.05
+            # navigation            = 2.0
+            # efficient_navigation  = 8.0
+            # turn_to_target        = 8.0
+            # direction_to_target   = 3.0
+            # velocity_coordination = 5.0
+            # contact_coordination  = 3.0
+            # payload_stability     = 3.0
+            # angular_vel_smoothness = 8.0
+            # success               = 10.0 
+   
+
+            ## Phase 3 — It's about learning to avoid obstacles while navigating towards the target
+            ## With obstacle avoidance enabled, the robot needs to learn to navigate towards the target while avoiding the obstacles. This is the final stage of training, and the most important reward is the obstacle avoidance
+            
+
+            ## For now I have been using this for scratch training of new 84dim scan encoder
+            time_penalty          = 0.01
+            navigation            = 6.0
+            efficient_navigation  = 4.0
+            turn_to_target        = 0.0
+            direction_to_target   = 0.0
+            velocity_coordination = 0.0
+            contact_coordination  = 5.0
+            payload_stability     = 0.0
+            angular_vel_smoothness = 4.0
+            success               = 10.0 
+            obstacle_avoidance    = 0.0
+            collision_penalty     = 0.0
+            path_smoothness       = 0.0
+
         
 
 
@@ -525,11 +556,11 @@ class Go2Config(BaseConfig):
         added_com_range = [-0.05, 0.05]
         
         '''
-        Enables random pushes on the robot every 15 seconds, with a maximum push velocity of 1 m/s in the xy-plane, simulating disturbances.
+        Enables random pushes on the robot every 5 seconds, with a maximum push velocity of 1 m/s in the xy-plane, simulating disturbances.
         '''
         push_robots = True
-        push_interval_s = 15
-        max_push_vel_xy = 1
+        push_interval_s = 5
+        max_push_vel_xy = 0.7
 
         
         '''
@@ -556,7 +587,7 @@ class Go2Config(BaseConfig):
         '''
         disturbance = True
         disturbance_range = [-30.0, 30.0]
-        disturbance_interval = 8
+        disturbance_interval = 4
 
         # randomize_initial_joint_pos = True
         # initial_joint_pos_range = [0.5, 1.5]
@@ -655,11 +686,15 @@ class Go2Config(BaseConfig):
         '''
         rough terrain only: Enables height measurements of the terrain, used in observations (e.g., n_scan).
         '''
-        measure_heights = False
+        measure_heights = True
         '''
         Disables including action-observation pair buffers, which might be used for specific RL algorithms but are not needed here.
         '''
         include_act_obs_pair_buf = False
+
+        obstacles = False
+        max_obstacles_per_env = 20
+        obstacle_height_scale=0.1
         
         
         horizontal_scale = 0.1  # [m] 地形的水平缩放因子 每个单位相当于0.1m
@@ -667,15 +702,18 @@ class Go2Config(BaseConfig):
         border_size = 25  # [m] 是所有terrain以外的边界的大小，高度是0
         curriculum = True
         static_friction = 1.0
-        dynamic_friction = 1.0 #地面friction设置的都比较大，domain rand的是机器人asset 的rigid body
+        dynamic_friction = 1.0 #地面friction设置的都比较大，domain rand的是机器人asset 的rigid body (English translation: The ground friction is set relatively high, while the domain randomization applies to the robot asset's rigid body parameters, such as mass and inertia, rather than the ground itself.)
         restitution = 0. # 硬地面
-        # 1mx1.6m rectangle (without center line)
-        measured_points_x = [-0.8, -0.7, -0.6, -0.5, -0.4, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
-                             0.8]  
-        measured_points_y = [-0.5, -0.4, -0.3, -0.2, -0.1, 0., 0.1, 0.2, 0.3, 0.4, 0.5]
 
-        # measured_points_x = [-0.45, -0.3, -0.15, 0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.05, 1.2] # 1mx1.6m rectangle (without center line)
-        # measured_points_y = [-0.75, -0.6, -0.45, -0.3, -0.15, 0., 0.15, 0.3, 0.45, 0.6, 0.75]
+
+        # measured_points_x = [-0.5, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0]   # 7 forward points
+        # measured_points_y = [-1.5, -0.75, 0., 0.75, 1.5]   # 5 lateral points
+
+        measured_points_x = [-4.0, -3.0, -2.0, -1.5, -1.0, -0.5,   #12 points
+                     0.5, 1.0, 1.5, 2.0, 3.0, 4.0]
+        measured_points_y = [-2.0, -1.0, -0.5, 0., 0.5, 1.0, 2.0]  ## 7 points lateral
+
+
 
         selected = False  # select a unique terrain type and pass all arguments
         terrain_kwargs = None  # Dict of arguments for selected terrain
@@ -685,7 +723,7 @@ class Go2Config(BaseConfig):
         num_rows = 10  # number of terrain rows (difficulty levels)
         num_cols = 20  # number of terrain cols (types)
         # terrain types: [smooth slope, rough slope, stairs up, stairs down, discrete]
-        terrain_proportions = [0.1, 0.1, 0.35, 0.25, 0.2]
+        terrain_proportions = [0.3, 0.5, 0.0, 0.0, 0.2]
         # terrain_proportions = [0.1, 0.2, 0.30, 0.30, 0.1]
         # trimesh only:
         slope_treshold = 0.75  # slopes above this threshold will be corrected to vertical surfaces
@@ -767,7 +805,7 @@ class Go2PPOCfg(BaseConfig):
         '''
         Sets the learning rate to 0.001 (1e-3), controlling the step size for neural network weight updates.
         '''
-        learning_rate = 1e-4
+        learning_rate = 5e-5
         '''
         Clips the gradient norm to 1, preventing overly large updates that could destabilize training.
         '''
@@ -818,7 +856,7 @@ class Go2PPOCfg(BaseConfig):
         '''
         Sets the dimensions of the scan encoder neural network to None, disabling it (since use_camera = False and scan data is likely processed directly).
         '''
-        scan_encoder_dims = None#[128, 64, 32]
+        scan_encoder_dims = [128,64]  #None#[128, 64, 32]
         
         '''
         Sets the hidden layer sizes for the actor network (policy) to 512, 256, and 128 neurons, defining a deep neural network.
@@ -886,19 +924,57 @@ class Go2PPOCfg(BaseConfig):
         '''
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
-        resume = True
+        resume = False
+
+        # # Prev-Terrain Curriculum
         # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb27_00-53-45_go2_barlowtwins/model_250.pt' # updated from load_run and chkpt
-        ## So on March 05-= I am using the checkpoint from 11-19-06   ## Success rate was already 0.934 with this one
-        ## I am starting phase 2 rewards including payload coordination, efficient Navigation and all that and highobs dim = 29
+        # # So on March 05-= I am using the checkpoint from 11-19-06   ## Success rate was already 0.934 with this one
+        # # I am starting phase 2 rewards including payload coordination, efficient Navigation and all that and highobs dim = 29
         # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_11-19-06_go2_barlowtwins/model_750.pt'
 
-        ## It was successful with the success rate going on till 0.98. So for next phase I will be chaning the scales of rewards again to get more focus on coordination
-        ## The checkpoint here is from the training after completing the one done above and continuing from that oneewards
-        resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_12-37-17_go2_barlowtwins/model_750.pt'
+        # # It was successful with the success rate going on till 0.98. So for next phase I will be chaning the scales of rewards again to get more focus on coordination
+        # # The checkpoint here is from the training after completing the one done above and continuing from that oneewards
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_12-37-17_go2_barlowtwins/model_750.pt'
+
+
+        # # New Terrain Curriculum (Based on update on success)
+        # Phase 1 rewards . Success Rate: 0.94
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_17-52-11_go2_barlowtwins/model_2000.pt'
+
+        # #Phase 2 rewards , success rate: 0.94 again and increasing
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar05_22-18-16_go2_barlowtwins/model_1500.pt'
+
+        ## March 06-03
+        ## With older domain rand setup (where push occured barely because push time was every 15s)
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar06_17-11-20_go2_barlowtwins/model_1000.pt'
+
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar06_23-18-02_go2_barlowtwins/model_1000.pt'
+        
+        # March 13-
+        ## This is the checkpoint with just two enabled rewards (success and navigation)
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar13_12-04-57_go2_barlowtwins/model_1500.pt'
+
+        ## this is the checkpoint enabling other rewards for better locomotion and payload transport
+        ## Now from this checkpoint we continue enabling the obstacles and scan heights
+
+
+        ## +=================This section is after starting to work with scan observations and obstacle avoidance rewards=================+
+        ## This is the one done in 16Mar with n_scan enabled and scan encoder being trained for actor and critic to process scan observations.
+        ## Before this checkpoint I also checked this checkpoint with just navigation, success and time penalty rewards but the success condition didn't have stable motion in it
+            #resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar16_22-13-33_go2_barlowtwins/model_250.pt'
+        ## With  (1st phase it takes some iterations to get 0.95 success rate 1000 iterations)
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar16_22-54-37_go2_barlowtwins/model_5500.pt'  ## With this setting robots seems to be turining towards target but since efficeint navigation isn't much (like mean rewards is lesser, the speed is too quick which makes it stability difficult)
+
+        # ## March18_with_obstacles as well as rewards for obstacle avoidance and path smoothness. With this checkpoint the robot seems to be learning to avoid obstacles as well as navigate towards target. The success rate is around 0.95 and the mean rewards are higher than before which means the robot is learning to navigate more efficiently as well.
+        # resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar18_00-59-08_go2_barlowtwins/model_4500.pt'
 
 
 
+
+        resume_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Mar20_14-11-01_go2_barlowtwins/model_500.pt' ## With 84 nscan dim and no obstacles
         save_interval = 250 # check for potential saves every this many iterations
+        
+
         
     class depth_encoder:
         if_depth = Go2Config.depth.use_camera

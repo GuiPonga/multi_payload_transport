@@ -6,6 +6,7 @@ from isaacgym import terrain_utils
 # Imports the Go2Config class from a configs.config module. 
 # # This class  contains configuration settings for the terrain and simulation (e.g., terrain size, types, and scales).
 from configs.config import Go2Config
+import torch
 
 class Terrain:
     
@@ -22,9 +23,13 @@ class Terrain:
         self.num_robots = num_robots
         self.type = cfg.mesh_type # Gets the terrain type (e.g., "plane", "trimesh", "none") from the configuration and stores it in self.type.
         
+
+        self.obstacles_tensor = torch.zeros(
+            (cfg.num_rows, cfg.num_cols, 6, 4), dtype=torch.float32)
+        
         # Checks if the terrain type is "none" or "plane" (a flat surface).
         # If true, the constructor exits early (return), as no further terrain generation is needed for these simple cases.
-        if self.type in ["none", 'plane']:
+        if self.type in ["none",'plane']:
             return
         
         self.env_length = cfg.terrain_length # Stores the length of each terrain environment (from the config).
@@ -55,7 +60,8 @@ class Terrain:
         ##################################################################################
         self.height_field_raw = np.zeros((self.tot_rows, self.tot_cols), dtype=np.int16)
         ##################################################################################
-        
+        self.obstacle_bounds = []
+
         if cfg.curriculum:
             self.curiculum()
         elif cfg.selected:
@@ -83,6 +89,8 @@ class Terrain:
                                                                                          self.cfg.horizontal_scale,
                                                                                          self.cfg.vertical_scale,
                                                                                          self.cfg.slope_treshold)
+
+        
     '''
     This method generates random terrains for each sub-terrain.
     '''
@@ -98,6 +106,116 @@ class Terrain:
             terrain = self.make_terrain(choice, difficulty)
             # Adds the generated sub-terrain to the overall height map at position (i, j).
             self.add_terrain_to_map(terrain, i, j)
+
+    ## Adding static boxes within terrain as obstacles
+
+    def add_obs(self, i, j, start_x, end_x, start_y, end_y, difficulty):
+        if difficulty < 0.2:
+            return  # easy terrain clear
+        
+        center_x = (start_x + end_x) / 2
+        center_y = (start_y + end_y) / 2
+        
+        num_obstacles = int(np.clip(difficulty * 15, 2, 15))
+        
+        # Distance range in pixels:
+        # min = 1m = 10 pixels ← not too close to spawn 
+        # max = 3.5m = 35 pixels ← within 2m AND 6m target range 
+        min_dist_pixels = 20  # 3m
+        max_dist_pixels = 40  # 3.5m 
+        
+        for k in range(num_obstacles):
+            placed = False
+            for attempt in range(20):
+                # Radial placement, on robot paths 
+                angle = np.random.uniform(0, 2 * np.pi)  ## Random direction 
+                dist = np.random.uniform(min_dist_pixels, max_dist_pixels)   ## 1.5 to 3.5m away from center (Targets range is 2m to 6m, so obstacles are placed in the middle to encourage path planning)
+                
+                obst_x = center_x + dist * np.cos(angle)  ## Centre is where robot spawns, so obstacles are placed around it in a circle
+                obst_y = center_y + dist * np.sin(angle)
+                
+                # Keep within tile bounds
+                obst_x = np.clip(obst_x, start_x + 5, end_x - 5)
+                obst_y = np.clip(obst_y, start_y + 5, end_y - 5)
+                
+                # Must be truly away from center 
+                if (abs(obst_x - center_x) > min_dist_pixels and
+                    abs(obst_y - center_y) > min_dist_pixels):
+                    placed = True
+                    break
+            
+            if not placed:
+                continue
+                
+            ## Instead of random length and width I am keeping it fix obstacles
+            # length = int(np.random.uniform(5, 10))
+            # width  = int(np.random.uniform(3, 6))
+            length = 8
+            width = 5
+            height = 612  
+            
+            obst_x_start = int(obst_x)
+            obst_y_start = int(obst_y)
+            obst_x_end   = min(int(obst_x + length), int(end_x) - 1)
+            obst_y_end   = min(int(obst_y + width),  int(end_y) - 1)
+            
+            self.height_field_raw[
+                obst_x_start:obst_x_end,
+                obst_y_start:obst_y_end] = height
+            
+            ## Storing bounds
+            ## Keeping this for use in go30env to check if robots are colliding with obstacles.
+            ## How it wiil be used: I will convert robot world coordinates to pixel coordinates and check if they are within any of the obstacle bounds (with some margin). This is a simple way to implement obstacle collision without complex geometry.
+
+            self.obstacle_bounds.append({
+                    'x_start': obst_x_start,
+                    'x_end':   obst_x_end,
+                    'y_start': obst_y_start,
+                    'y_end':   obst_y_end
+                })
+
+            
+    ## Previous random obstacle placement method 
+    # def add_obs(self, i, j, start_x, end_x, start_y, end_y, difficulty):
+    #     """Add static box obstacles to terrain tile"""
+    #     import torch
+    #     num_obstacles = int(np.clip(difficulty * 3, 1, 4))
+        
+    #     center_x = (start_x + end_x) / 2
+    #     center_y = (start_y + end_y) / 2
+        
+    #     for k in range(num_obstacles):
+    #         # Random position — avoid center spawn area
+    #         for attempt in range(20):
+    #             obst_x = np.random.uniform(start_x + 10, end_x - 10)
+    #             obst_y = np.random.uniform(start_y + 10, end_y - 10)
+                
+    #             # Keep away from center (robot spawn)
+    #             if abs(obst_x - center_x) > 15 or abs(obst_y - center_y) > 15:
+    #                 break
+            
+    #         # Obstacle size
+    #         length = int(np.random.uniform(5, 10))  # pixels
+    #         width  = int(np.random.uniform(5, 10))  # pixels
+    #         height = 612  # 612 * 0.005 = ~3m tall ← impassable wall
+            
+    #         obst_x_start = int(obst_x)
+    #         obst_y_start = int(obst_y)
+    #         obst_x_end   = int(obst_x + length)
+    #         obst_y_end   = int(obst_y + width)
+            
+    #         # Store obstacle corners
+    #         if k < 6:  # max 6 obstacles
+    #             self.obstacles_tensor[i, j, k, 0] = obst_x_start
+    #             self.obstacles_tensor[i, j, k, 1] = obst_y_start
+    #             self.obstacles_tensor[i, j, k, 2] = obst_x_end
+    #             self.obstacles_tensor[i, j, k, 3] = obst_y_end
+            
+    #         # Write to height field
+    #         self.height_field_raw[
+    #             obst_x_start:obst_x_end, 
+    #             obst_y_start:obst_y_end] = height
+
 
     '''
     This method generates terrains with a curriculum (progressive difficulty).
@@ -205,23 +323,32 @@ class Terrain:
     Adds a sub-terrain’s height map to the overall height_field_raw array.
     '''
     def add_terrain_to_map(self, terrain, row, col):
-        i = row # Row and column indices of the sub-terrain.    
+        i = row
         j = col
         
-        # map coordinate system
         start_x = self.border + i * self.length_per_env_pixels
-        end_x = self.border + (i + 1) * self.length_per_env_pixels
+        end_x   = self.border + (i + 1) * self.length_per_env_pixels
         start_y = self.border + j * self.width_per_env_pixels
-        end_y = self.border + (j + 1) * self.width_per_env_pixels
-        self.height_field_raw[start_x: end_x, start_y:end_y] = terrain.height_field_raw
+        end_y   = self.border + (j + 1) * self.width_per_env_pixels
+        
+        self.height_field_raw[start_x:end_x, start_y:end_y] = terrain.height_field_raw
+        
+        #  only add obstacles if enabled in config
+        ## The difficulty is determined by the row index (i), so higher rows have more obstacles, creating a curriculum effect where the terrain becomes more challenging as you move up the rows.
 
+        if hasattr(self.cfg, 'obstacles') and self.cfg.obstacles:
+            difficulty = i / self.cfg.num_rows  # harder at higher terrain levels
+            self.add_obs(i, j, start_x, end_x, start_y, end_y, difficulty)
+        
+        # existing origin computation unchanged:
         env_origin_x = (i + 0.5) * self.env_length
         env_origin_y = (j + 0.5) * self.env_width
         x1 = int((self.env_length / 2. - 1) / terrain.horizontal_scale)
         x2 = int((self.env_length / 2. + 1) / terrain.horizontal_scale)
         y1 = int((self.env_width / 2. - 1) / terrain.horizontal_scale)
         y2 = int((self.env_width / 2. + 1) / terrain.horizontal_scale)
-        env_origin_z = np.max(terrain.height_field_raw[x1:x2, y1:y2]) * terrain.vertical_scale
+        env_origin_z = np.max(
+            terrain.height_field_raw[x1:x2, y1:y2]) * terrain.vertical_scale
         self.env_origins[i, j] = [env_origin_x, env_origin_y, env_origin_z]
 
 # Generates a terrain with a gap in the center. 边缘是深沟
@@ -249,7 +376,6 @@ def pit_terrain(terrain, depth, platform_size=1.):
     y1 = terrain.width // 2 - platform_size
     y2 = terrain.width // 2 + platform_size
     terrain.height_field_raw[x1:x2, y1:y2] = -depth
-
 
 
 

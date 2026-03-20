@@ -37,8 +37,8 @@ class OnConstraintHighPolicyRunner:
         # 从 self.cfg["policy_class_name"] 中获取策略类的名称（比如 "ActorCritic"），用 eval 函数将其转换为类对象。这是一种动态加载类的方式
         actor_critic_class = eval(self.cfg["policy_class_name"]) 
         # 创建一个演员-评论家模型实例
-        actor_critic = actor_critic_class(self.env.num_highobs, # self.env.cfg.env.n_proprio
-                                                      0, # n_scan
+        actor_critic = actor_critic_class(self.env.num_highobs-self.env.cfg.env.n_scan, # self.env.cfg.env.n_proprio
+                                                      self.env.cfg.env.n_scan, # n_scan
                                                       self.env.num_totalhighobs, # 21 (num_obs)
                                                       0, # num_priv_latent or self.env.cfg.env.n_priv_latent
                                                       self.env.cfg.env.history_len, # Set to 10
@@ -51,6 +51,7 @@ class OnConstraintHighPolicyRunner:
         if self.cfg['resume']:
             model_dict = torch.load(os.path.join(ROOT_DIR, self.cfg['resume_path']))
             actor_critic.load_state_dict(model_dict['model_state_dict'])
+            print('successfully load the policy to continue training')
         
         actor_critic.to(self.device)
         
@@ -173,15 +174,12 @@ class OnConstraintHighPolicyRunner:
             # Rollout
             with torch.inference_mode(): # torch.inference_mode(): 禁用梯度计算（节省内存，加速推理）。
                 for i in range(self.num_steps_per_env): # 循环 num_steps_per_env 次：
-                    print(f'i: {obs.shape}')
+
                     high_actions = self.alg.act(obs, critic_obs, infos) # actions
                     
                     #Get the low actions from high actions and low observations
                     self.env.robot_commands[0] = torch.cat((high_actions[:self.env.num_envs, :], command_3), dim=1) #First Robot
                     self.env.robot_commands[1] = torch.cat((high_actions[self.env.num_envs:, :], command_3), dim=1) #second Robot
-
-                    print(f'command:{self.env.robot_commands}')
-                    print(f'low obs shape:{low_obs.shape}')
                     
                     low_obs = low_obs.to(self.device)
                     low_obs_current_r0 = low_obs.half()[:self.env.num_envs, :self.num_obs] #First Robot
@@ -189,12 +187,6 @@ class OnConstraintHighPolicyRunner:
                     low_obs_hist_r0 = low_obs.half()[:self.env.num_envs, -self.num_hist * self.num_obs:].view(-1, self.num_hist, self.num_obs) #3D history of low obs
                     low_obs_hist_r1 = low_obs.half()[self.env.num_envs:, -self.num_hist * self.num_obs:].view(-1, self.num_hist, self.num_obs)
 
-
-                    #print(self.num_hist * self.num_obs)
-                    #print(low_obs.half()[:self.env.num_envs, :-self.num_hist * self.num_obs].shape)
-                    #print(low_obs_current_r0.shape)
-                    #print(low_obs.half()[:self.env.num_envs, :-self.num_hist * self.num_obs].shape)
-                    print(f'low obs low_obs_hist_r0.shape: {low_obs_hist_r0.shape}')
 
                     with torch.no_grad():
                         actions_robot0 = self.low_policy(low_obs_current_r0, low_obs_hist_r0)
@@ -223,8 +215,6 @@ class OnConstraintHighPolicyRunner:
                     # tempt_hist_r1 = obs.half()[self.env.num_envs:, self.env.num_totalhighobs:] #second Robot
                     #++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-                    print(f'Shape of High observations for policy: {obs.shape}')
-
                     #critic_obs = privileged_obs if privileged_obs is not None else obs # 更新 critic_obs。
                     critic_obs = obs
 
@@ -232,7 +222,6 @@ class OnConstraintHighPolicyRunner:
                     rewards = rewards.flatten()
                     low_obs, obs, critic_obs,rewards,costs,dones = low_obs.to(self.device), obs.to(self.device), critic_obs.to(self.device), rewards.to(self.device),costs.to(self.device),dones.to(self.device)
                     # 处理环境步进，存储数据等。 (English: Process environment step, store data, etc.)
-                    print(costs.shape)
                     repeated_costs = costs.repeat(self.env.num_robots_per_env, 1) # I think costs should be 0 tensors to disable costs completely
                     repeated_dones = dones.repeat(self.env.num_robots_per_env)  #dones is reset_buf in go3__env.py, so should be repeated here before being fed into the algorithm
                     self.alg.process_env_step(rewards,repeated_costs,repeated_dones, infos)
@@ -250,7 +239,7 @@ class OnConstraintHighPolicyRunner:
                         new_ids = (dones > 0).nonzero(as_tuple=False) # new_ids: 找到已完成的回合。
                         # 将完成的回合的奖励和长度添加到缓冲区。
                         rewbuffer.extend(cur_reward_sum[new_ids][:, 0].cpu().numpy().tolist()) 
-                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().numpy().tolist()) 
+                        lenbuffer.extend(cur_episode_length[new_ids][:, 0].cpu().numpy().tolist())    
                         # 重置完成的回合的奖励和和长度。
                         cur_reward_sum[new_ids] = 0
                         cur_episode_length[new_ids] = 0
@@ -270,6 +259,22 @@ class OnConstraintHighPolicyRunner:
             
             # 更新算法，返回各种损失和观测批次的最小最大值。(Eng;lish: Update the algorithm, returning various losses and min/max of observation batches.)
             mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss, mean_imitation_loss,obs_batch_min,obs_batch_max = self.alg.update()
+            
+            success_rate =self.env.success_counter.micro_avg()
+            print(f'Success Rate: {self.env.success_counter.micro_avg()}')
+
+            ## For now I have made the curriculum update to be per environment based on success acheived per environment. So if an environment is successful in the current episode, then the target position for that environment will be updated. 
+            # This means that different environments can have different target positions based on their success.
+
+            ## This was previous curriculum update logic where curriculum was updated for all environments based on the overall success rate across all environments. 
+            # ## Not every iterations but every 15 iterations check the success rate and update the target position curriculum if the success rate is above 0.5
+
+
+            ## Instead obstacle collision force threshold will be updated based on success rate such that with higher success rate, the threshold will be lowered by 20 units but not below 80.0, making the task harder. This will be checked every 500 iterations.
+            # if it % 100 == 0 and success_rate > 0.5:
+            #     self.env.cfg.asset.obstacle_collision_threshold = max(50.0, self.env.cfg.asset.obstacle_collision_threshold - 20.0) # Decrease the collision threshold to make the task harder, but not below 80.0
+            #     print(f'Updated obstacle collision threshold: {self.env.cfg.asset.obstacle_collision_threshold}')
+                    
             
             # 计算学习时间
             stop = time.time()
@@ -344,7 +349,7 @@ class OnConstraintHighPolicyRunner:
             self.writer.add_scalar('Train/mean_episode_length', statistics.mean(locs['lenbuffer']), locs['it'])
             self.writer.add_scalar('Train/mean_reward/time', statistics.mean(locs['rewbuffer']), self.tot_time)
             self.writer.add_scalar('Train/mean_episode_length/time', statistics.mean(locs['lenbuffer']), self.tot_time)
-
+        
         # 创建迭代进度字符串（加粗显示）
         str = f" \033[1m Learning iteration {locs['it']}/{self.current_learning_iteration + locs['num_learning_iterations']} \033[0m "
 

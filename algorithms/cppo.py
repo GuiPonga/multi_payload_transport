@@ -25,7 +25,7 @@ class NP3O:
                  value_loss_coef=1.0,
                  cost_value_loss_coef=0.0, 
                  cost_viol_loss_coef=0.0, #Cost coefs set to 0 to disable cost loss
-                 entropy_coef=0.0,
+                 entropy_coef=0.01,
                  learning_rate=1e-3,
                  max_grad_norm=1.0,
                  use_clipped_value_loss=True,
@@ -90,23 +90,6 @@ class NP3O:
         '''
         self.storage = RolloutStorageWithCost(num_envs, num_transitions_per_env, actor_obs_shape,  critic_obs_shape, action_shape,cost_shape,cost_d_values,self.device)
 
-    # def test_mode(self):
-    #     self.actor_critic.test()
-    
-    # def train_mode(self):
-    #     self.actor_critic.train()
-
-    # 设置模仿学习标志
-    # def set_imi_flag(self,flag):
-    #     self.imi_flag = flag
-    #     if self.imi_flag:
-    #         print("runing with imitation")
-    #     else:
-    #         print("runing without imitation")
-    
-    # # 设置模仿学习权重
-    # def set_imi_weight(self,value):
-        # self.imi_weight = value
 
     
     # 动作选择
@@ -169,19 +152,37 @@ class NP3O:
         last_cost_values = self.actor_critic.evaluate_cost(obs).detach()
         self.storage.compute_cost_returns(last_cost_values,self.gamma,self.lam)
 
-    def compute_surrogate_loss(self,actions_log_prob_batch,old_actions_log_prob_batch,advantages_batch):
-        '''
-            计算PPO的代理损失
-            参数:
-                actions_log_prob_batch: 当前动作的对数概率。
-                old_actions_log_prob_batch: 旧策略的动作对数概率。
-                advantages_batch: 优势（预期收益）。
-        '''
-        ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch)) # 计算新旧策略的比率。
-        surrogate = -torch.squeeze(advantages_batch) * ratio # 计算未裁剪的损失
-        surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(ratio, 1.0 - self.clip_param,
-                                                                               1.0 + self.clip_param) # 计算裁剪后的损失（限制更新幅度）。
-        surrogate_loss = torch.max(surrogate, surrogate_clipped).mean() # 取两者最大值并求均值。
+    # def compute_surrogate_loss(self,actions_log_prob_batch,old_actions_log_prob_batch,advantages_batch):
+    #     '''
+    #         计算PPO的代理损失
+    #         参数:
+    #             actions_log_prob_batch: 当前动作的对数概率。
+    #             old_actions_log_prob_batch: 旧策略的动作对数概率。
+    #             advantages_batch: 优势（预期收益）。
+    #     '''
+    #     ratio = torch.exp(actions_log_prob_batch.reshape(-1) - torch.squeeze(old_actions_log_prob_batch)) # 计算新旧策略的比率。
+    #     surrogate = -torch.squeeze(advantages_batch) * ratio # 计算未裁剪的损失
+    #     surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(ratio, 1.0 - self.clip_param,
+    #                                                                            1.0 + self.clip_param) # 计算裁剪后的损失（限制更新幅度）。
+    #     surrogate_loss = torch.max(surrogate, surrogate_clipped).mean() # 取两者最大值并求均值。
+    #     return surrogate_loss
+
+    def compute_surrogate_loss(self, actions_log_prob_batch, 
+                            old_actions_log_prob_batch, advantages_batch):
+        
+        # Flatten everything to [batch_size] explicitly
+        log_prob_new = actions_log_prob_batch.reshape(-1)
+        log_prob_old = old_actions_log_prob_batch.reshape(-1)
+        advantages   = advantages_batch.reshape(-1)
+        
+        ratio = torch.exp(log_prob_new - log_prob_old)
+        
+        surrogate         = -advantages * ratio
+        surrogate_clipped = -advantages * torch.clamp(
+            ratio, 1.0 - self.clip_param, 1.0 + self.clip_param
+        )
+        
+        surrogate_loss = torch.max(surrogate, surrogate_clipped).mean()
         return surrogate_loss
     
     def compute_cost_surrogate_loss(self,actions_log_prob_batch,old_actions_log_prob_batch,cost_advantages_batch):
@@ -197,20 +198,38 @@ class NP3O:
         surrogate_loss = torch.max(surrogate, surrogate_clipped).mean(0)
         return surrogate_loss
     
-    def compute_value_loss(self,target_values_batch,value_batch,returns_batch):
-        '''
-        目标: 让Critic预测的价值接近实际回报。
-        过程: 如果启用裁剪，使用裁剪后的损失；否则用均方误差。
-        '''
-        # Value function loss
+    # def compute_value_loss(self,target_values_batch,value_batch,returns_batch):
+    #     '''
+    #     目标: 让Critic预测的价值接近实际回报。
+    #     过程: 如果启用裁剪，使用裁剪后的损失；否则用均方误差。
+    #     '''
+    #     # Value function loss
+    #     if self.use_clipped_value_loss:
+    #         value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(-self.clip_param,
+    #                                                                                         self.clip_param)
+    #         value_losses = (value_batch - returns_batch).pow(2)
+    #         value_losses_clipped = (value_clipped - returns_batch).pow(2)
+    #         value_loss = torch.max(value_losses, value_losses_clipped).mean()
+    #     else:
+    #         value_loss = (returns_batch - value_batch).pow(2).mean()
+    #     return value_loss
+
+    def compute_value_loss(self, target_values_batch, value_batch, returns_batch):
+    
+        target_values = target_values_batch.reshape(-1)
+        values        = value_batch.reshape(-1)
+        returns       = returns_batch.reshape(-1)
+        
         if self.use_clipped_value_loss:
-            value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(-self.clip_param,
-                                                                                            self.clip_param)
-            value_losses = (value_batch - returns_batch).pow(2)
-            value_losses_clipped = (value_clipped - returns_batch).pow(2)
+            value_clipped = target_values + (values - target_values).clamp(
+                -self.clip_param, self.clip_param
+            )
+            value_losses         = (values - returns).pow(2)
+            value_losses_clipped = (value_clipped - returns).pow(2)
             value_loss = torch.max(value_losses, value_losses_clipped).mean()
         else:
-            value_loss = (returns_batch - value_batch).pow(2).mean()
+            value_loss = (returns - values).pow(2).mean()
+        
         return value_loss
     
     def update_k_value(self,i):
