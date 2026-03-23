@@ -263,7 +263,7 @@ class OnConstraintHighPolicyRunner:
             k_value = self.alg.update_k_value(it)
             
             # 更新算法，返回各种损失和观测批次的最小最大值。(Eng;lish: Update the algorithm, returning various losses and min/max of observation batches.)
-            mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss, mean_imitation_loss,obs_batch_min,obs_batch_max = self.alg.update()
+            mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss, mean_imitation_loss,obs_batch_min,obs_batch_max,mean_kl_mean = self.alg.update()
             
             success_rate = self.env.success_counter.micro_avg()
             print(f'Success Rate: {success_rate}')
@@ -339,10 +339,13 @@ class OnConstraintHighPolicyRunner:
         self.writer.add_scalar('Loss/mean_viol_loss', locs['mean_viol_loss'], locs['it'])
         self.writer.add_scalar('Loss/mean_imitation_loss', locs['mean_imitation_loss'], locs['it'])
         self.writer.add_scalar('Loss/learning_rate', self.alg.learning_rate, locs['it'])
+        self.writer.add_scalar('Loss/KL', locs['mean_kl_mean'], locs['it'])
         self.writer.add_scalar('Policy/mean_noise_std', mean_std.item(), locs['it'])
         self.writer.add_scalar('Perf/total_fps', fps, locs['it'])
         self.writer.add_scalar('Perf/collection time', locs['collection_time'], locs['it'])
         self.writer.add_scalar('Perf/learning_time', locs['learn_time'], locs['it'])
+
+        self.writer.add_scalar('Train/success_rate', locs['success_rate'], locs['it'])
 
         self.writer.add_scalar('Data/obs_max', locs['obs_batch_max'], locs['it'])
         self.writer.add_scalar('Data/obs_min', locs['obs_batch_min'], locs['it'])
