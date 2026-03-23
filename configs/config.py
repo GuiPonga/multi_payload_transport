@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 1024 # 4992 # total number of robots
+        num_envs = 4096 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -127,7 +127,7 @@ class Go2Config(BaseConfig):
         '''
         num_observations = n_proprio + n_scan + history_len*n_proprio + n_priv_latent
         
-        num_highobs = 21
+        num_highobs = 26
         num_totalhighobs = num_highobs + num_highobs*history_len
 
         num_privileged_obs = None # if not None a priviledge_obs_buf will be returned by step() (critic obs for assymetric training). None is returned otherwise
@@ -270,7 +270,7 @@ class Go2Config(BaseConfig):
     class targetpos():
         curriculum = True
         max_curriculum = 5.0 # max target distance in meters for curriculum learning
-        range = 2.5 # initial target distance in meters for curriculum learning
+        range = 2.0 # initial target distance in meters for curriculum learning
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -455,26 +455,51 @@ class Go2Config(BaseConfig):
 
     class highrew():
         class scales():
-            time_penalty = 0.0
-            navigation = 1.0
-            success = 5.0
-            #termination = 1
-            direction_to_target = 5.0
-            direction = 5.0
-            smalldist = 0.0
-            desired_linvel = 5.0
-            angvel_penalty = 5.0
+
+            # Phase 1 — navigation foundation:
             
-        """
-        class high_scales:
-            ## For now the scales are set randomly (need to be looked later on again)
-            nevigation = 5.0
-            success = 1.0
-            termination = 1.0
-            direction = 2.5
+            time_penalty = 0
+            navigation = 5.0
+            success = 10.0
+            lin_vel_z = 0.0
+            direction_to_target = 0.0
+            efficient_navigation = 1.0
+            velocity_coordination = 0.0
+            contact_coordination = 0.0
+            forward_locomotion = 0.0
+            angular_vel_smoothness = 0.0
+            payload_stability = 0.0
             
-            time_penalty = -0.1
-        """
+            # Phase 3 — facing and coordination:
+            """
+            time_penalty = 0
+            navigation = 4.0
+            success = 10.0
+            direction_to_target = 0.0
+            efficient_navigation = 2.0
+            velocity_coordination = 0.0
+            contact_coordination = 2.0
+            forward_locomotion = 0.0
+            angular_vel_smoothness = 1.0
+            payload_stability = 2.0    # increase as terrain gets harder
+            lin_vel_z = 1.0
+            """
+
+            # Phase 4 — locomotion quality:
+            """
+            time_penalty = 0.2
+            navigation = 0.3
+            success = 10.0
+            direction_to_target = 2.0
+            efficient_navigation = 3.0
+            velocity_coordination = 2.0
+            contact_coordination = 3.0
+            forward_locomotion = 2.0
+            angular_vel_smoothness = 4.0  # high — spinning is deeply entrenched problem
+            payload_stability = 3.0
+            lin_vel_z = 1.0
+            """
+        
 
 
     '''
@@ -668,7 +693,8 @@ class Go2Config(BaseConfig):
         num_rows = 10  # number of terrain rows (difficulty levels)
         num_cols = 20  # number of terrain cols (types)
         # terrain types: [smooth slope, rough slope, stairs up, stairs down, discrete]
-        terrain_proportions = [0.1, 0.1, 0.35, 0.25, 0.2]
+        #terrain_proportions = [0.1, 0.1, 0.35, 0.25, 0.2]
+        terrain_proportions = [0.5, 0.5, 0, 0, 0]
         # terrain_proportions = [0.1, 0.2, 0.30, 0.30, 0.1]
         # trimesh only:
         slope_treshold = 0.75  # slopes above this threshold will be corrected to vertical surfaces
@@ -750,7 +776,7 @@ class Go2PPOCfg(BaseConfig):
         '''
         Sets the learning rate to 0.001 (1e-3), controlling the step size for neural network weight updates.
         '''
-        learning_rate = 1e-3
+        learning_rate = 1e-4
         '''
         Clips the gradient norm to 1, preventing overly large updates that could destabilize training.
         '''
@@ -769,8 +795,8 @@ class Go2PPOCfg(BaseConfig):
         cost_value_loss_coef: Weight for the cost value function loss (1).
         cost_viol_loss_coef: Weight for the cost violation loss (1), balancing safety constraints.
         '''
-        cost_value_loss_coef = 1
-        cost_viol_loss_coef = 1
+        cost_value_loss_coef = 0
+        cost_viol_loss_coef = 0
         
         # other parameters
         value_loss_coef = 1.0
@@ -870,7 +896,7 @@ class Go2PPOCfg(BaseConfig):
         Disables resuming from a checkpoint (resume = False) and leaves the checkpoint path empty, starting training from scratch.
         '''
         resume = False
-        resume_path = 'logs/rough_go2_constraint/Feb13_00-33-56_go2_barlowtwins/model_2000.pt' # updated from load_run and chkpt
+        resume_path = '/home/ptrakarnk2/multitransport/logs/rough_go2_constraint/SpeedLimit_Phase1/model_4000.pt' # updated from load_run and chkpt
         save_interval = 250 # check for potential saves every this many iterations
         
     class depth_encoder:

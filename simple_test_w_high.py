@@ -23,12 +23,13 @@ if __name__ == '__main__':
     
     # Simplified for testing
     env_cfg.env.num_envs = 1
-    env_cfg.terrain.mesh_type =   'plane' #'trimesh' #'plane
+    env_cfg.terrain.mesh_type =  'trimesh' #'trimesh'#'plane' #'trimesh' #'plane'  
     env_cfg.terrain.curriculum = False
     env_cfg.noise.add_noise = False
     env_cfg.domain_rand.push_robots = False
-    env_cfg.targetpos.range = 2.0 
-    env_cfg.targetpos.max_curriculum = 2.0
+    env_cfg.targetpos.range = 5.0 
+    env_cfg.terrain.num_rows = 5
+    env_cfg.targetpos.max_curriculum = 5.0
     env_cfg.targetpos.curriculum = False
 
 
@@ -122,13 +123,13 @@ if __name__ == '__main__':
             
             # Passing the current obs and history to the model
             high_actions_r0 = single_robot_actor(
-                current_high_r0.half(),  # [num_envs, 22]
-                flat_hist_r0              # [num_envs, 220]
+                current_high_r0.half(),  # [num_envs, 21]
+                flat_hist_r0              # [num_envs, 210]
             )
             
             high_actions_r1 = single_robot_actor(
-                current_high_r1.half(),  # [num_envs, 22]
-                flat_hist_r1              # [num_envs, 220]
+                current_high_r1.half(),  # [num_envs, 21]
+                flat_hist_r1              # [num_envs, 210]
             )
 
         last_high_actions_r0 = high_actions_r0

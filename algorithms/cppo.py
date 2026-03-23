@@ -255,6 +255,7 @@ class NP3O:
         mean_imitation_loss = 0
         obs_batch_max = -math.inf
         obs_batch_min = math.inf
+        mean_kl_mean = 0
         
         '''
         self.storage里存了智能体和环境互动时收集的数据（状态、动作、奖励等）。
@@ -292,6 +293,7 @@ class NP3O:
                         kl = torch.sum(
                             torch.log(sigma_batch / old_sigma_batch + 1.e-5) + (torch.square(old_sigma_batch) + torch.square(old_mu_batch - mu_batch)) / (2.0 * torch.square(sigma_batch)) - 0.5, axis=-1)
                         kl_mean = torch.mean(kl)
+                        mean_kl_mean += kl_mean.item()
 
                         if kl_mean > self.desired_kl * 2.0:
                             self.learning_rate = max(1e-5, self.learning_rate / 1.5)
@@ -378,10 +380,11 @@ class NP3O:
         mean_viol_loss /= num_updates
         mean_surrogate_loss /= num_updates
         mean_imitation_loss /= num_updates#*self.substeps
+        mean_kl_mean /= num_updates
 
         self.storage.clear()
    
-        return mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss,mean_imitation_loss,obs_batch_min,obs_batch_max
+        return mean_value_loss,mean_cost_value_loss,mean_viol_loss,mean_surrogate_loss,mean_imitation_loss,obs_batch_min,obs_batch_max,mean_kl_mean
     
     def update_depth_actor(self, actions_student_batch, actions_teacher_batch):
         if self.if_depth:

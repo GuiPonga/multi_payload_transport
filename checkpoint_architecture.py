@@ -34,7 +34,9 @@ import torch
 
 train_cfg = class_to_dict(Go2PPOCfg)
 env_cfg = Go2Config
-checkpoint = torch.load('logs/rough_go2_constraint/Feb26_16-10-22_go2_barlowtwins/model_750.pt')
+
+num_highobs = env_cfg.env.num_highobs
+# checkpoint = torch.load('/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb19_00-27-29_go2_barlowtwins/model_5250.pt')
 
 def convert_checkpoint(checkpoint_path, output_path='high_level_policy.pt'):
     """
@@ -75,8 +77,8 @@ def verify_saved_model(model_path):
     loaded_model.eval()
     
     
-    dummy_obs = torch.randn(1, 21)  # dummy inputs for a run ## 22 changed from 21
-    dummy_hist = torch.randn(1, 10, 21)
+    dummy_obs = torch.randn(1, num_highobs)  # dummy inputs for a run ## 22 changed from 21
+    dummy_hist = torch.randn(1, 10, num_highobs)
     
     with torch.no_grad():
         output = loaded_model(dummy_obs, dummy_hist)
