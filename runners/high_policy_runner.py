@@ -114,7 +114,7 @@ class OnConstraintHighPolicyRunner:
         self.num_obs = 45
 
         self.success_list = [] # List to store success rates for each iteration, used for curriculum learning
-        self.save_path = "success_rates.npy"
+        self.save_path = "success_rates_test.npy"
     
     # 定义学习方法，参数：
     # num_learning_iterations: 学习迭代次数。
@@ -180,7 +180,9 @@ class OnConstraintHighPolicyRunner:
             with torch.inference_mode(): # torch.inference_mode(): 禁用梯度计算（节省内存，加速推理）。
                 for i in range(self.num_steps_per_env): # 循环 num_steps_per_env 次：
 
-                    high_actions = self.alg.act(obs, critic_obs, infos) # actions
+                    #high_actions = torch.clamp(self.alg.act(obs, critic_obs, infos), -1, 1) # actions
+                    high_actions = self.alg.act(obs, critic_obs, infos)
+                    print(f'High level actions: {high_actions}')
                     
                     #Get the low actions from high actions and low observations
                     self.env.robot_commands[0] = torch.cat((high_actions[:self.env.num_envs, :], command_3), dim=1) #First Robot
@@ -268,7 +270,7 @@ class OnConstraintHighPolicyRunner:
             success_rate = self.env.success_counter.micro_avg()
             print(f'Success Rate: {success_rate}')
             self.success_list.append(success_rate)
-            if success_rate > 0.5:
+            if success_rate > 0.8:
                 # Update target position curriculum based on per-environment success rate
                 print(f'Target Position Range has been updated, New Range: {self.env._update_targetpos_curriculum()}')
 
