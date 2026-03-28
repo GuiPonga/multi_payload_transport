@@ -96,5 +96,5 @@ if __name__ == '__main__':
     # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb22_16-15-17_go2_barlowtwins/model_1000.pt'
 
     # checkpoint_path = '/home/kkharel2/legged_hunt2-master/multi_payload_transport/logs/rough_go2_constraint/Feb25_21-02-09_go2_barlowtwins/model_250.pt'  ## Feb 24 checkpoint with periodic only high level observations
-    checkpoint_path = 'logs/rough_go2_constraint/Mar03_18-22-06_go2_barlowtwins/model_10000.pt'
-    convert_checkpoint(checkpoint_path, 'converted_models/Mar05.pt')
+    checkpoint_path = '/home/ptrakarnk2/multitransport/logs/rough_go2_constraint/Mar25_23-47-32_go2_barlowtwins/model_10000.pt'
+    convert_checkpoint(checkpoint_path, 'converted_models/10000_withsquashedgaussian_tanh.pt')

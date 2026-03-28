@@ -1,4 +1,5 @@
 import math
+from xml.parsers.expat import model
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -278,7 +279,7 @@ class NP3O:
                 cost_value_batch = self.actor_critic.evaluate_cost(critic_obs_batch, masks=masks_batch, hidden_states=hid_states_batch[1])
                 mu_batch = self.actor_critic.action_mean
                 sigma_batch = self.actor_critic.action_std
-                entropy_batch = self.actor_critic.entropy
+                entropy_batch = self.actor_critic.entropy_with_actions(actions_batch) #self.actor_critic.entropy
                 
                 '''
                 调整学习率：
@@ -350,6 +351,9 @@ class NP3O:
                 # Gradient step
                 self.optimizer.zero_grad()
                 loss.backward()
+                print("Model Parameters:")
+                for name, param in self.actor_critic.named_parameters():
+                    print(f"Name: {name}, Shape: {param.shape}")
                 nn.utils.clip_grad_norm_(self.actor_critic.parameters(), self.max_grad_norm)
                 self.optimizer.step()
 

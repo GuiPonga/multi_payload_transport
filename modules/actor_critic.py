@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Normal
+from torch.distributions import transforms as tT
+from torch.distributions.transformed_distribution import TransformedDistribution
 import math 
 from modules.utils import get_activation, mlp_factory, StateHistoryEncoder,EmpiricalNormalization, mlp_batchnorm_factory, off_diagonal
 
@@ -43,10 +45,12 @@ class MlpBarlowTwinsActor(nn.Module):
                                           nn.Linear(32,latent_dim))
         self.vel_layer = nn.Linear(mlp_encoder_dims[-1],3)
 
-        self.actor = nn.Sequential(*mlp_factory(activation=activation,
+        actor_layers = mlp_factory(activation=activation,
                                  input_dims=latent_dim + num_prop + 3,
                                  out_dims=num_actions,
-                                 hidden_dims=actor_dims))
+                                 hidden_dims=actor_dims)
+        #actor_layers.append(nn.Tanh())  # Bound output to (-1, 1)
+        self.actor = nn.Sequential(*actor_layers)
 
         
         
@@ -221,6 +225,7 @@ class ActorCriticBarlowTwins(nn.Module):
         # Action noise
         self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
         self.distribution = None
+        self.base_distribution = None
         # disable args validation for speedup
         Normal.set_default_validate_args = False
 
@@ -249,25 +254,42 @@ class ActorCriticBarlowTwins(nn.Module):
     
     @property
     def action_mean(self):
-        return self.distribution.mean
+        return self.base_distribution.mean #self.distribution.mean
 
     @property
     def action_std(self):
-        return self.distribution.stddev
+        return self.base_distribution.stddev #self.distribution.stddev
     
     @property
     def entropy(self):
-        return self.distribution.entropy().sum(dim=-1)
+        return self.base_distribution.entropy().sum(dim=-1) #self.distribution.entropy().sum(dim=-1)
+    
+    def entropy_with_actions(self, actions):
+        return -self.distribution.log_prob(actions).mean(dim=-1)
 
     def update_distribution(self, obs):
         mean = self.act_teacher(obs)
-        self.distribution = Normal(mean, mean*0. + self.get_std())
+        # Clamp mean to prevent Tanh saturation region issues
+        mean = torch.clamp(mean, min=-3.0, max=3.0)
+        
+        std = self.get_std()
+        # Ensure std is bounded and positive to prevent NaN in TanhTransform
+        std = torch.clamp(std, min=0.01, max=1.0)
+        
+        print(f'Action mean (clamped): min={mean.min():.4f}, max={mean.max():.4f}')
+        print(f'Action std (clamped): min={std.min():.4f}, max={std.max():.4f}')
+        
+        self.base_distribution = Normal(mean, mean*0. + std)
+        tanh_transform = tT.TanhTransform()
+        #self.distribution = Normal(mean, mean*0. + self.get_std())
+        self.distribution = TransformedDistribution(self.base_distribution, tanh_transform)
 
     def act(self, obs,**kwargs):
         self.update_distribution(obs)
         return self.distribution.sample()
     
     def get_actions_log_prob(self, actions):
+        print(f'Log_Prob: {self.distribution.log_prob(actions).sum(dim=-1)}')
         return self.distribution.log_prob(actions).sum(dim=-1)
     
     def act_teacher(self,obs, **kwargs):

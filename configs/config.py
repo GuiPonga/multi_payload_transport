@@ -98,7 +98,7 @@ class Go2Config(BaseConfig):
         In RL, multiple environments run simultaneously to collect more data per training iteration, speeding up learning. 
         A high number like 4096 is typical for training on powerful hardware. the least powerful devices we tried are 4070 Ti super and RTX 5000.
         '''
-        num_envs = 4096 # 4992 # total number of robots
+        num_envs = 1024 # 4992 # total number of robots
         num_robots = 2 # number of robots per environment
         '''
         Explanation: Defines the number of scan points (likely from a sensor like LIDAR or depth camera) used as part of the robot’s observations. 
@@ -268,9 +268,9 @@ class Go2Config(BaseConfig):
     This class configures the target position for payload transportation task
     '''
     class targetpos():
-        curriculum = True
+        curriculum = False
         max_curriculum = 5.0 # max target distance in meters for curriculum learning
-        range = 2.0 # initial target distance in meters for curriculum learning
+        range = 5.0 # initial target distance in meters for curriculum learning
 
     '''
     This class configures the velocity commands the robot should track, such as linear and angular velocities.
@@ -458,17 +458,20 @@ class Go2Config(BaseConfig):
 
             # Phase 1 — navigation foundation:
             
-            time_penalty = 0
-            navigation = 5.0
-            success = 10.0
-            lin_vel_z = 0.0
+            goal_direction = 1.0
+            guided_navigation = 0.0
+            time_penalty = 0.2
+            navigation = 0.0
+            success = 200.0
+            lin_vel_z = 0.1
             direction_to_target = 0.0
-            efficient_navigation = 1.0
+            efficient_navigation = 0.0
             velocity_coordination = 0.0
             contact_coordination = 0.0
             forward_locomotion = 0.0
             angular_vel_smoothness = 0.0
             payload_stability = 0.0
+            highspeed_penalty = 0.5
             
             # Phase 3 — facing and coordination:
             """

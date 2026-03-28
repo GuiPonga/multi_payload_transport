@@ -1452,7 +1452,7 @@ class MultiRobotGo2Env(BaseEnv):
         
         ## Position : is it closer to target
         current_dist = torch.norm(target_pos - payload_pos, dim=1)
-        position_ok = current_dist < 0.2  # can be changed for now 0.2 is set which is close enough
+        position_ok = current_dist < 0.25  # can be changed for now 0.2 is set which is close enough
 
         ## Stability: Are both robots stable (not fallen)
         ## When robots are standing upright then z compnent points down and is close to -1
@@ -1483,7 +1483,7 @@ class MultiRobotGo2Env(BaseEnv):
         stable_long_enough = self.stability_timer > 0.1  # Stable for 0.1 seconds
 
         #self.success_buf = position_ok & stable_long_enough  & payload_stopped
-        self.success_buf = position_ok & stable_long_enough & payload_stopped
+        self.success_buf = position_ok & stable_long_enough
         print(f'Current distance to target: {current_dist}')
         if torch.any(self.success_buf):
             print(f"Success achieved!")
@@ -1612,6 +1612,54 @@ class MultiRobotGo2Env(BaseEnv):
     def _highrew_time_penalty(self):
         """Time penalty to incentivise the robot to finish as fast as possible"""
         return torch.full((self.num_robots_per_env, self.num_envs), -1, dtype=torch.float)
+
+    def _highrew_guided_navigation(self):
+        """+1 if the distance decrease or distance is less than a threshold (0.25), -1 otherwise
+        """
+        success_threshold = 0.25
+
+        payload_pos = self.root_states[:, 0:2]
+        current_dist = torch.norm(self.command_target_world[:, 0:2] - payload_pos, dim=1)
+
+        ## Handling the first time initialization.
+        ## For the first step, we don't have last distance to compare to, so we just initialize and give zero reward
+        if not self.distance_initialized:
+            self.last_payload_dist_nav = current_dist.clone()
+            self.distance_initialized = True
+            return torch.zeros((self.num_robots_per_env, self.num_envs), dtype=torch.float, device=self.device)
+        
+        ## Comparing the distance based on last step
+        progress = self.last_payload_dist_nav - current_dist
+
+        reward = torch.where((progress > 0) | (current_dist < success_threshold), 
+                        torch.tensor(1.0, device=self.device), 
+                        torch.tensor(-1.0, device=self.device))   ## Reward for decreasing distance, penalty otherwise
+        
+        ## Expanding to have shape (num_robots_per_env, num_envs)
+        robot_reward = reward.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env  ## Shape: (num_robots_per_env, num_envs) .. sharing the reward equally
+        self.last_payload_dist_nav = current_dist.clone()
+        return robot_reward
+    
+    def _highrew_goal_direction(self): # Reward velocity in the direction of the goal, with cosine similarity more then 0.5 (the direction is < 120 degree from the goal direction)
+        goal_dir = self.command_target_world[:, :2] / (torch.norm(self.command_target_world[:, :2], dim=1, keepdim=True) + 1e-6) * (torch.norm(self.command_target_world[:, :2], dim=1, keepdim=True) > 0.25).float() # only consider direction when there is a command
+        vel_dir = self.root_states[:, 7:9] / (torch.norm(self.root_states[:, 7:9], dim=1, keepdim=True) + 1e-6) * (torch.norm(self.root_states[:, 7:9], dim=1, keepdim=True) > 0.3).float() # only consider direction when there is significant velocity
+        cos_sim = torch.sum(goal_dir * vel_dir, dim=1)
+        return (cos_sim > 0.5).float().unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env
+
+    def _highrew_highspeed_penalty(self):
+        """Penalize high speeds near the target to encourage careful approach"""
+        payload_speed = torch.norm(self.root_states[:, 7:9], dim=1)
+        payload_pos = self.root_states[:, 0:2]
+        k = 0.25  # penalty scaling factor
+        current_dist = torch.norm(self.command_target_world[:, 0:2] - payload_pos, dim=1)
+        excess_speed = payload_speed**2 - k * current_dist
+        alpha = 2  # controls how quickly the penalty ramps up
+        penalty = torch.where(
+            excess_speed > 0,
+            1 - torch.exp(-alpha * excess_speed),
+            torch.zeros_like(excess_speed)
+            )
+        return -penalty.unsqueeze(0).repeat(self.num_robots_per_env, 1) / self.num_robots_per_env
     
     def _highrew_navigation(self):
         #TODO: Should be 2D, instead so that robot climbing up stair before going down counts as progress
@@ -1705,7 +1753,7 @@ class MultiRobotGo2Env(BaseEnv):
 
     def _highrew_success(self):
         """Reward only for QUALITY successes"""
-        """+1000 if the task complete.
+        """+1 if the task complete.
         Also computed based on the payload position only for now.
 
         ## Since the reward is once again based on target reaching the destination, the rewards if computed per robots will have same value per env.
@@ -1714,9 +1762,9 @@ class MultiRobotGo2Env(BaseEnv):
         
         # Base success reward (only if properly successful)
         base_reward = torch.where(self.success_buf, 
-                                torch.tensor(1000.0, device=self.device), 
+                                torch.tensor(1.0, device=self.device), 
                                 torch.tensor(0.0, device=self.device))
-        
+        """
         # Bonus for doing it quickly
         time_bonus = torch.where(
             self.success_buf,
@@ -1729,11 +1777,11 @@ class MultiRobotGo2Env(BaseEnv):
         target_pos = self.command_target_world[:, 0:2]
         dist_to_target = torch.norm(target_pos - payload_pos, dim=1)
         position_ok = dist_to_target < self.success_threshold
-        
+        """
         # Total
-        total_reward = torch.clamp(base_reward + time_bonus, min=0.0)
+        #total_reward = torch.clamp(base_reward + time_bonus, min=0.0)
         
-        return total_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
+        return base_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)
 
     def _highrew_termination(self):
         """termination penalty"""
@@ -1842,7 +1890,7 @@ class MultiRobotGo2Env(BaseEnv):
             # total_reward *= (1.0 + torch.clamp(progress * 2.0, min=0))
         
         # Zero reward when already at target — removes conflict with stability timer
-        at_target = (dist_to_target < 0.2).float()
+        at_target = (dist_to_target < 0.25).float()
         total_reward = total_reward * (1.0 - at_target)
 
         return total_reward.unsqueeze(0).repeat(self.num_robots_per_env, 1)

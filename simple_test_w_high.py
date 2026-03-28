@@ -27,8 +27,8 @@ if __name__ == '__main__':
     env_cfg.terrain.curriculum = False
     env_cfg.noise.add_noise = False
     env_cfg.domain_rand.push_robots = False
-    env_cfg.targetpos.range = 5.0 
-    env_cfg.terrain.num_rows = 5
+    env_cfg.targetpos.range = 5.0
+    env_cfg.terrain.num_rows = 1
     env_cfg.targetpos.max_curriculum = 5.0
     env_cfg.targetpos.curriculum = False
 
@@ -42,9 +42,11 @@ if __name__ == '__main__':
         cfg=env_cfg,
         sim_params=sim_params,
         physics_engine=args.physics_engine,
-        sim_device='cuda:0',
+        sim_device='cuda:1',
         headless=args.headless
     )
+
+    env.reset()
     
  
     print("Loading pretrained low-level policy...")   # Lower policy
@@ -57,7 +59,7 @@ if __name__ == '__main__':
 
     print("Loading pretrained high-level actor backbone...")  ## Loading higher policy
     # single_robot_actor = torch.jit.load(os.path.join(ROOT_DIR, '/home/kkharel2/legged_hunt2-master/multi_payload_transport/high_level_policy2.pt')).to(env.device)
-    single_robot_actor = torch.jit.load(os.path.join(ROOT_DIR, 'converted_models/Mar03.pt')).to(env.device)
+    single_robot_actor = torch.jit.load(os.path.join(ROOT_DIR, 'converted_models/10000_withsquashedgaussian_tanh.pt')).to(env.device)
     # single_robot_actor = torch.jit.load('/home/kkharel2/legged_hunt2-master/multi_payload_transport/high_level_policy_periodic.pt').to(env.device)
     # single_robot_actor = torch.jit.load('high_level_policy_periodic_phased.pt').to(env.device)
     # single_robot_actor = torch.jit.load('/home/kkharel2/legged_hunt2-master/multi_payload_transport/high_level_policy_periodic_phased_reward_feb21.pt').to(env.device)
@@ -132,6 +134,9 @@ if __name__ == '__main__':
                 flat_hist_r1              # [num_envs, 210]
             )
 
+            high_actions_r0 = torch.tanh(torch.clamp(high_actions_r0, min=-3.0, max=3.0))  # Squash outputs to [-1, 1]
+            high_actions_r1 = torch.tanh(torch.clamp(high_actions_r1, min=-3.0, max=3.0))
+
         last_high_actions_r0 = high_actions_r0
         last_high_actions_r1 = high_actions_r1
         counter += 1
@@ -198,7 +203,7 @@ if __name__ == '__main__':
             
             if video is None:
                 video = cv2.VideoWriter(
-                    'robot_movement_target_trimesh_phased_rewards_feb21.mp4', 
+                    '10000_tanh_5m_video.mp4',
                     cv2.VideoWriter_fourcc(*'MP4V'),
                     int(1 / env.dt), 
                     (img.shape[1], img.shape[0]))
@@ -207,6 +212,6 @@ if __name__ == '__main__':
     # Cleanup
     if RECORD_FRAMES:
         video.release()
-        print("\nVideo saved to: robot_movement_target_trimesh.mp4")
+        print("\nVideo saved to: 10000_tanh_5m_video.mp4")
     
     print("\nSimulation complete!")
