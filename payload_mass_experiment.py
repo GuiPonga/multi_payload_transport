@@ -124,7 +124,7 @@ MAX_STEPS = 3000
 RECORD_VIDEOS = False
 
 # CUDA device
-DEVICE = 'cuda:1'
+DEVICE = 'cuda:0'
 
 # Run headless (no viewer)
 HEADLESS = True
