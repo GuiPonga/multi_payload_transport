@@ -1,0 +1,36 @@
+================================================================================
+EXPERIMENT ANALYSIS REPORT
+Generated: 2026-03-30 23:01:43
+================================================================================
+
+1. SUCCESS RATE EXPERIMENT
+----------------------------------------
+File: success_rate_results_20260330_224053.json
+Terrains tested: 2
+
+Terrain Performance:
+  plane: 0.0% success, min distance 0.255m
+  slope_gentle: 0.0% success, min distance 0.256m
+
+Best minimum distance: 0.255m
+Success threshold: 0.25m
+Reached threshold: NO
+
+================================================================================
+
+2. PAYLOAD MASS EXPERIMENT
+----------------------------------------
+File: payload_mass_results_all_terrains_20260330_225801.json
+Configurations tested: 3
+
+Effect of Mass (averaged across terrains):
+  2.0 kg: 0.0% success rate
+  5.0 kg: 0.0% success rate
+  15.0 kg: 0.0% success rate
+
+Effect of Terrain (averaged across masses):
+  plane: 0.0% success rate
+
+================================================================================
+END OF REPORT
+================================================================================
