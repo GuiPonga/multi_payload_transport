@@ -1,0 +1,15 @@
+[
+  {
+    "terrain": "plane",
+    "description": "Flat plane",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 4,
+    "timeouts": 1,
+    "total": 5,
+    "avg_final_distance": 4.457373094558716,
+    "avg_min_distance": 0.1980793669819832,
+    "avg_distance_travelled": 30.486800714797575,
+    "avg_success_time": 0.0
+  }
+]

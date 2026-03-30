@@ -1,0 +1,41 @@
+[
+  {
+    "terrain": "plane",
+    "description": "Flat plane",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 4,
+    "timeouts": 1,
+    "total": 5,
+    "avg_final_distance": 3.7318807721138,
+    "avg_min_distance": 0.252769923210144,
+    "avg_distance_travelled": 40.48003108753183,
+    "avg_success_time": 0.0
+  },
+  {
+    "terrain": "slope_gentle",
+    "description": "Gentle slope",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 4,
+    "timeouts": 1,
+    "total": 5,
+    "avg_final_distance": 3.020406436920166,
+    "avg_min_distance": 0.2443535029888153,
+    "avg_distance_travelled": 30.914195020907208,
+    "avg_success_time": 0.0
+  },
+  {
+    "terrain": "rough_light",
+    "description": "Light roughness",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 5,
+    "timeouts": 0,
+    "total": 5,
+    "avg_final_distance": 2.6159991979599,
+    "avg_min_distance": 0.2935874342918396,
+    "avg_distance_travelled": 12.406868458091049,
+    "avg_success_time": 0.0
+  }
+]
