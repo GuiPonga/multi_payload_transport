@@ -460,10 +460,10 @@ class Go2Config(BaseConfig):
             
             goal_direction = 1.0
             guided_navigation = 0.0
-            time_penalty = 0.2
+            time_penalty = 0.5
             navigation = 0.0
-            success = 200.0
-            lin_vel_z = 0.1
+            success = 100.0 #200.0
+            lin_vel_z = 1.0 #0.1
             direction_to_target = 0.0
             efficient_navigation = 0.0
             velocity_coordination = 0.0
@@ -471,7 +471,7 @@ class Go2Config(BaseConfig):
             forward_locomotion = 0.0
             angular_vel_smoothness = 0.0
             payload_stability = 0.0
-            highspeed_penalty = 0.5
+            highspeed_penalty = 1.0
             
             # Phase 3 — facing and coordination:
             """
@@ -527,7 +527,7 @@ class Go2Config(BaseConfig):
         '''
         randomize_base_mass = True
         #added_mass_range = [-1., 3.]
-        added_mass_range = [-1, 2.]
+        added_mass_range = [-1, 6.]
         
         '''
         Enables randomization of the center of mass (COM), shifting it by -0.05 to 0.05 meters in each direction.
@@ -662,7 +662,7 @@ class Go2Config(BaseConfig):
         '''
         Sets the terrain type to trimesh, a triangle mesh for complex, realistic terrain (as opposed to a simpler heightfield or plane).
         '''
-        mesh_type = 'trimesh'  # "heightfield" # none, plane, heightfield or trimesh
+        mesh_type = 'plane'  # "heightfield" # none, plane, heightfield or trimesh
         '''
         rough terrain only: Enables height measurements of the terrain, used in observations (e.g., n_scan).
         '''
