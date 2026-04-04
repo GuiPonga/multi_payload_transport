@@ -1,0 +1,44 @@
+[
+  {
+    "mass_name": "light",
+    "mass_kg": 2.0,
+    "terrain": "plane",
+    "terrain_desc": "Flat plane",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 3,
+    "timeouts": 0,
+    "total": 3,
+    "avg_min_distance": 0.25225279728571576,
+    "avg_max_payload_speed": 1.4701853195826213,
+    "avg_distance_travelled": 24.8128233239792
+  },
+  {
+    "mass_name": "normal",
+    "mass_kg": 5.0,
+    "terrain": "plane",
+    "terrain_desc": "Flat plane",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 3,
+    "timeouts": 0,
+    "total": 3,
+    "avg_min_distance": 0.21513289213180542,
+    "avg_max_payload_speed": 1.450362205505371,
+    "avg_distance_travelled": 26.756814136145596
+  },
+  {
+    "mass_name": "heavy",
+    "mass_kg": 15.0,
+    "terrain": "plane",
+    "terrain_desc": "Flat plane",
+    "success_rate": 0.0,
+    "successes": 0,
+    "falls": 3,
+    "timeouts": 0,
+    "total": 3,
+    "avg_min_distance": 0.24692410230636597,
+    "avg_max_payload_speed": 1.2475149631500244,
+    "avg_distance_travelled": 17.704397170377586
+  }
+]
